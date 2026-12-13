@@ -48,11 +48,28 @@ public class UpdateService : IUpdateService
     /// <param name="option"></param>
     public async Task CheckUpdateAsync(UpdateOption option)
     {
+        // 隔离模式不检查更新，避免调试中的程序被替换
+        if (LabMode.IsEnabled)
+        {
+            if (option.Trigger == UpdateTrigger.Manual)
+            {
+                await ThemedMessageBox.InformationAsync("开发隔离模式不检查更新。");
+            }
+
+            return;
+        }
+
         try
         {
 #if DEBUG && false
             return;
 #endif
+            if (ForkUpdateSource.IsEnabled)
+            {
+                await ForkUpdateSource.CheckAsync(option, Config);
+                return;
+            }
+
             string newVersion = await GetLatestVersionAsync(option);
 
             if (string.IsNullOrWhiteSpace(newVersion))

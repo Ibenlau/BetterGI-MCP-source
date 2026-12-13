@@ -4,6 +4,7 @@ using BetterGenshinImpact.Core.Monitor;
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.AutoFishing;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.Runtime.Win32;
@@ -91,6 +92,9 @@ public partial class HomePageViewModel : ViewModel, IDisposable
     public AllConfig Config { get; set; }
 
     public bool IsChildSessionEntryVisible => InstanceBootstrap.Current.Context.IsRoot;
+
+    /// <summary>是否允许 MCP 操控角色，MCP 操控过之后才在首页显示</summary>
+    public ActionPermission ActionPermission => ActionPermission.Instance;
 
     private readonly IMaskWindowHost _maskWindowHost;
     private readonly CustomHtmlMaskService _customHtmlMaskService;

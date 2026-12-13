@@ -1877,7 +1877,7 @@ public partial class ScriptControlViewModel : ViewModel
         }
     }
 
-    private void ReadScriptGroup()
+    internal void ReadScriptGroup()
     {
         try
         {

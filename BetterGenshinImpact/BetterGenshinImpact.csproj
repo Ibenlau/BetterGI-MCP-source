@@ -16,6 +16,11 @@
 		<DebugType>embedded</DebugType>
 	</PropertyGroup>
 
+	<!-- 增强版发包时加 -p:ForkRelease=true，更新源改为自己的发布页，见 Service/ForkUpdateSource.cs -->
+	<PropertyGroup Condition="'$(ForkRelease)' == 'true'">
+		<DefineConstants>$(DefineConstants);FORK_RELEASE</DefineConstants>
+	</PropertyGroup>
+
 <!--	<ItemGroup>
 		<None Remove="Assets\Images\*.jpg" />
 		<None Remove="Assets\Images\*" />

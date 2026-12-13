@@ -49,10 +49,15 @@ public class TaskControl
 
     public static void TrySuspend()
     {
-        
+        if (TaskHandoff.Instance.IsOperator)
+        {
+            return;
+        }
+
         var first = true;
         //此处为了记录最开始的暂停状态
         var isSuspend = RunnerContext.Instance.IsSuspend;
+        IDisposable? parked = null;
         while (RunnerContext.Instance.IsSuspend)
         {
             if (first)
@@ -76,11 +81,14 @@ public class TaskControl
                     item.Value.Suspend();
                 }
 
+                parked = TaskHandoff.Instance.Park();
                 first = false;
             }
 
             Thread.Sleep(1000);
         }
+
+        parked?.Dispose();
 
         //从暂停中解除
         if (isSuspend)

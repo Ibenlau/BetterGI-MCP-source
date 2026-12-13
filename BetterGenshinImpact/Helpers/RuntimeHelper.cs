@@ -61,7 +61,9 @@ internal static class RuntimeHelper
 
     public static string ReArguments()
     {
-        string[] args = Environment.GetCommandLineArgs().Skip(1).ToArray();
+        var argumentList = Environment.GetCommandLineArgs().Skip(1).ToList();
+        LabMode.AppendTo(argumentList, LabMode.IsEnabled);
+        string[] args = argumentList.ToArray();
 
         for (int i = default; i < args.Length; i++)
         {

@@ -372,6 +372,7 @@ public class SystemControl
         }
         restartArgs.Add(CommandLineOptions.RestartFromProcessIdArgument);
         restartArgs.Add(Environment.ProcessId.ToString());
+        LabMode.AppendTo(restartArgs, LabMode.IsEnabled);
 
         // 新进程会立即读取 config.json，先写入防抖窗口内尚未落盘的配置改动
         App.GetService<IConfigService>()?.Flush();

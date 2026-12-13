@@ -1,0 +1,108 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Input;
+using BetterGenshinImpact.GameTask.AutoFight;
+using BetterGenshinImpact.GameTask.AutoFight.Factory;
+using BetterGenshinImpact.GameTask.AutoTrackPath;
+using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
+using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.GameTask.Common.Element.Assets;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
+
+namespace BetterGenshinImpact.GameTask.Actions;
+
+/// <summary>
+/// 传送去了哪里
+/// </summary>
+/// <param name="To">传送点</param>
+/// <param name="OtherMatches">还有多少个传送点也符合说法</param>
+internal sealed record TeleportResult(string To, int OtherMatches);
+
+/// <summary>
+/// 把 BetterGI 现有的自动战斗和传送当作一个动作来用，做法和用户的设置都不变
+/// </summary>
+internal static class BuiltInTasks
+{
+    /// <summary>回血最多等这么久，避免动作超时</summary>
+    private const double MaxHealSeconds = 5;
+
+    /// <summary>自动战斗，打完或到时间就停。不拾取掉落物</summary>
+    internal static Task FightAsync(TimeSpan duration, CancellationToken cancellationToken)
+    {
+        return RunAsync(() =>
+        {
+            var config = TaskContext.Instance().Config.AutoFightConfig;
+            var (path, _) = AutoFightParam.ResolveStrategyPath(string.IsNullOrEmpty(config.StrategyName) ? "根据队伍自动选择" : config.StrategyName);
+            if (path != AutoFightParam.ComboStrategyName && !Directory.Exists(path) && !File.Exists(path))
+            {
+                throw new FileNotFoundException($"找不到战斗策略“{config.StrategyName}”，请让用户在 BetterGI 的自动战斗设置里重新选一个。");
+            }
+
+            var param = new AutoFightParam(path, config)
+            {
+                Timeout = (int)Math.Ceiling(duration.TotalSeconds),
+                FightFinishDetectEnabled = true,
+                // 战后拾取可能比打架还久，留给模型自己决定
+                PickDropsAfterFightEnabled = false,
+                KazuhaPickupEnabled = false
+            };
+            return CombatTaskFactoryProvider.GetFactory(path).CreateTask(param).Start(cancellationToken);
+        }, cancellationToken);
+    }
+
+    /// <summary>传送到符合说法的传送点中最近的一个</summary>
+    internal static async Task<TeleportResult> TeleportAsync(string to, CancellationToken cancellationToken)
+    {
+        const string mapName = nameof(MapTypes.Teyvat);
+        var points = TeleportTargets.Find(MapLazyAssets.Get().ScenesDic[mapName].Points, to);
+        if (points.Count == 0)
+        {
+            throw new GameActionRejectedException("not_found", $"没有叫“{to}”的传送点，没有传送。可以换个说法，例如地区名或秘境名，或自己打开地图找。");
+        }
+
+        GiTpPosition? target = null;
+        await RunAsync(async () =>
+        {
+            var task = new TpTask(cancellationToken);
+            // 地图打开时正中就是角色的位置
+            await task.CheckInBigMapUi();
+            var center = task.GetBigMapCenterPoint(mapName);
+            target = TeleportTargets.GetNearest(points, center.X, center.Y);
+            await task.Tp(target.X, target.Y, mapName);
+            if (to == TeleportTargets.Statue)
+            {
+                var seconds = Math.Min(TaskContext.Instance().Config.TpConfig.HpRestoreDuration, MaxHealSeconds);
+                await Task.Delay(TimeSpan.FromSeconds(seconds), cancellationToken);
+            }
+        }, cancellationToken).ConfigureAwait(false);
+        return new TeleportResult(TeleportTargets.Describe(target!), points.Count - 1);
+    }
+
+    /// <summary>
+    /// 与 TaskRunner 运行独立任务时一样：期间停用用户的实时触发器，结束后抬起所有按键。任务锁由调用方持有
+    /// </summary>
+    private static async Task RunAsync(Func<Task> run, CancellationToken cancellationToken)
+    {
+        var handoff = TaskHandoff.Instance;
+        handoff.EnterOperator();
+        // 脚本停着时，触发器仍归脚本管
+        var dispatcher = handoff.IsActive ? null : TaskTriggerDispatcher.InstanceNullable();
+        dispatcher?.BeginTask();
+        await using var release = cancellationToken.Register(InputHub.ReleaseAll).ConfigureAwait(false);
+        try
+        {
+            await run().ConfigureAwait(false);
+        }
+        finally
+        {
+            dispatcher?.EndTask();
+            if (TaskContext.Instance().Runtime is { } runtime)
+            {
+                InputHub.ReleaseAll();
+                runtime.MaskWindowDrawingBoard.ClearAll();
+            }
+        }
+    }
+}

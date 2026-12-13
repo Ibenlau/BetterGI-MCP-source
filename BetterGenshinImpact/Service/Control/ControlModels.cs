@@ -1,0 +1,330 @@
+using System;
+using System.Collections.Generic;
+using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.Observation;
+using BetterGenshinImpact.Service.Instance;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace BetterGenshinImpact.Service.Control;
+
+/// <summary>
+/// 控制口支持的全部操作。只在这里增加，不提供执行命令、读写文件等通用能力。
+/// </summary>
+internal static class ControlOperations
+{
+    /// <summary>查询状态</summary>
+    internal const string Status = "status";
+
+    /// <summary>取消当前任务，等同于按下“停止当前脚本/独立任务”快捷键</summary>
+    internal const string TaskCancel = "task.cancel";
+
+    /// <summary>让正在运行的脚本停在原地，把操控权交给客户端</summary>
+    internal const string TaskPause = "task.pause";
+
+    /// <summary>把操控权还给脚本，让它继续</summary>
+    internal const string TaskResume = "task.resume";
+
+    /// <summary>启动一个配置组</summary>
+    internal const string GroupRun = "group.run";
+
+    /// <summary>临时运行已安装的路线或 JS 脚本，不必先建配置组。启动后立即返回，结果从状态里查</summary>
+    internal const string ProjectRun = "project.run";
+
+    /// <summary>打开背包数物品。启动后立即返回，结果从状态里查</summary>
+    internal const string InventoryCount = "inventory.count";
+
+    /// <summary>截取游戏画面并读取状态，只看不动</summary>
+    internal const string Frame = "frame";
+
+    /// <summary>做一个游戏动作，做完后附上新画面。客户端断开时立即停止并抬键</summary>
+    internal const string Act = "act";
+
+    /// <summary>停止正在做的动作，抬起所有按键</summary>
+    internal const string Release = "release";
+
+    /// <summary>取消任务并正常退出 BetterGI</summary>
+    internal const string Shutdown = "shutdown";
+}
+
+/// <summary>
+/// 控制口返回的状态
+/// </summary>
+internal sealed class ControlStatus
+{
+    /// <summary>控制协议版本，有不兼容改动时递增</summary>
+    public int ControlVersion { get; init; } = 1;
+
+    /// <summary>BetterGI 版本号</summary>
+    public string Version { get; init; } = string.Empty;
+
+    /// <summary>BetterGI 进程 ID，供客户端核对连上的是哪一份</summary>
+    public int ProcessId { get; init; }
+
+    /// <summary>是否处于开发隔离模式</summary>
+    public bool LabMode { get; init; }
+
+    /// <summary>是否有任务正在运行</summary>
+    public bool TaskRunning { get; init; }
+
+    /// <summary>任务已由客户端暂停，现在可以操控角色</summary>
+    public bool TaskPaused { get; init; }
+
+    /// <summary>正在执行的配置组名称，不是通过配置组执行时为 null</summary>
+    public string? Group { get; init; }
+
+    /// <summary>配置组里正在执行的脚本名称</summary>
+    public string? Project { get; init; }
+
+    /// <summary>由控制口临时运行的路线、脚本或数背包。没有运行过为 null，结束后保留到下一次运行</summary>
+    public ControlRun? Run { get; init; }
+
+    /// <summary>截图器是否已启动并绑定游戏</summary>
+    public bool GameAttached { get; init; }
+
+    /// <summary>用户是否允许操控角色。急停后为 false，只有用户能在首页重新打开</summary>
+    public bool ActionsAllowed { get; init; }
+
+    /// <summary>动作正按住的键</summary>
+    public IReadOnlyList<string> HeldKeys { get; init; } = [];
+}
+
+/// <summary>
+/// 取消任务的结果
+/// </summary>
+/// <param name="WasRunning">收到请求时是否有任务在运行</param>
+/// <param name="Stopped">返回时任务是否已经停止</param>
+internal sealed record ControlCancelResult(bool WasRunning, bool Stopped);
+
+/// <summary>
+/// 让脚本继续的参数
+/// </summary>
+internal sealed class ControlResumeRequest
+{
+    /// <summary>有的脚本要用户按某个键才继续，填了就先替用户按一下</summary>
+    public string? Key { get; init; }
+}
+
+/// <summary>
+/// 暂停或继续的结果
+/// </summary>
+/// <param name="Paused">脚本现在是否停着</param>
+/// <param name="Warnings">提醒，没有时为 null</param>
+internal sealed record ControlPauseResult(bool Paused, IReadOnlyList<string>? Warnings = null);
+
+/// <summary>
+/// 启动配置组的参数
+/// </summary>
+internal sealed class ControlGroupRunRequest
+{
+    /// <summary>配置组名称</summary>
+    public string? Name { get; init; }
+}
+
+/// <summary>
+/// 临时运行的参数。路线和脚本只能给一种
+/// </summary>
+internal sealed class ControlProjectRunRequest
+{
+    /// <summary>要依次运行的路线，相对 User\AutoPathing 的路径</summary>
+    public string[]? Routes { get; init; }
+
+    /// <summary>跑路线前切换到的队伍。不填时按用户在“地图追踪”里的设置</summary>
+    public string? Party { get; init; }
+
+    /// <summary>要运行的 JS 脚本，User\JsScript 下的文件夹名</summary>
+    public string? Script { get; init; }
+
+    /// <summary>脚本设置，只能用脚本自己声明过的。没给的用默认值</summary>
+    public JObject? Settings { get; init; }
+}
+
+/// <summary>
+/// 数背包的参数
+/// </summary>
+internal sealed class ControlInventoryCountRequest
+{
+    /// <summary>物品名称</summary>
+    public string[]? Names { get; init; }
+}
+
+/// <summary>
+/// 一次临时运行的情况
+/// </summary>
+internal sealed record ControlRun
+{
+    /// <summary>编号，每次运行递增，BetterGI 重启后重新计数</summary>
+    public long Id { get; init; }
+
+    /// <summary>pathing 路线，javascript 脚本，inventory 数背包</summary>
+    public string Kind { get; init; } = string.Empty;
+
+    /// <summary>是否还在运行</summary>
+    public bool Running { get; init; }
+
+    /// <summary>是否被用户或客户端取消</summary>
+    public bool Cancelled { get; init; }
+
+    /// <summary>没能执行的原因</summary>
+    public string? Problem { get; init; }
+
+    /// <summary>运行结束后，每条路线或脚本的结果</summary>
+    public IReadOnlyList<ControlRunResult>? Results { get; init; }
+
+    /// <summary>数背包结束后，每种物品的数量</summary>
+    public IReadOnlyList<ControlItemCount>? Items { get; init; }
+
+    /// <summary>数背包时认出的账号代号，供客户端分账号记录哪些路线跑过。不是 UID 本身，认不出为 null</summary>
+    public string? Account { get; init; }
+}
+
+/// <summary>
+/// 一条路线或一个脚本的结果
+/// </summary>
+/// <param name="Name">请求里给的路径或名称</param>
+/// <param name="Status">succeeded 走完全程或脚本没有报错，failed 中途失败，not_run 没有轮到</param>
+internal sealed record ControlRunResult(string Name, string Status);
+
+/// <summary>
+/// 一种物品的数量
+/// </summary>
+/// <param name="Name">物品名称</param>
+/// <param name="Count">数量，不确定时为 null</param>
+/// <param name="Status">counted 数到了，not_found 背包里没看到（没有，或图标没认出来），unreadable 找到了但数字没认出，unknown_item 不认识这个名称</param>
+internal sealed record ControlItemCount(string Name, int? Count, string Status)
+{
+    /// <summary>整理计数任务的结果。没看到的不当成 0，由客户端判断</summary>
+    internal static ControlItemCount From(string name, bool isKnown, IReadOnlyDictionary<string, int> counts)
+    {
+        if (!isKnown)
+        {
+            return new ControlItemCount(name, null, "unknown_item");
+        }
+
+        if (!counts.TryGetValue(name, out var count))
+        {
+            return new ControlItemCount(name, null, "not_found");
+        }
+
+        // 计数任务用负数表示数字没认出
+        return count < 0 ? new ControlItemCount(name, null, "unreadable") : new ControlItemCount(name, count, "counted");
+    }
+}
+
+/// <summary>
+/// 截取画面的参数
+/// </summary>
+internal sealed record ControlFrameRequest
+{
+    /// <summary>是否叠坐标网格</summary>
+    public bool Grid { get; init; } = true;
+
+    /// <summary>要看的区域 [左, 上, 右, 下]，以整张画面归一化到 0–1000。不填为整张画面</summary>
+    public int[]? Region { get; init; }
+
+    /// <summary>输出图像的最大宽度</summary>
+    public int MaxWidth { get; init; } = 1536;
+
+    /// <summary>帧数。大于 1 时把各帧拼成一张图</summary>
+    public int Frames { get; init; } = 1;
+
+    /// <summary>多帧时，首尾两帧间隔的秒数</summary>
+    public double Seconds { get; init; }
+
+    /// <summary>调整过参数时的说明，随结果告诉客户端</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> Notes { get; init; } = [];
+}
+
+/// <summary>
+/// 截取画面的结果
+/// </summary>
+internal sealed class ControlFrame
+{
+    /// <summary>递增的帧编号</summary>
+    public long FrameId { get; init; }
+
+    /// <summary>从截图到答复经过的毫秒数</summary>
+    public int AgeMs { get; init; }
+
+    /// <summary>截图时游戏窗口是否在前台</summary>
+    public bool Foreground { get; init; }
+
+    /// <summary>是否有任务正在运行</summary>
+    public bool TaskRunning { get; init; }
+
+    /// <summary>游戏画面的实际宽度</summary>
+    public int GameWidth { get; init; }
+
+    /// <summary>游戏画面的实际高度</summary>
+    public int GameHeight { get; init; }
+
+    /// <summary>从画面读出的状态。多帧时取最后一帧</summary>
+    public FrameState State { get; init; } = new();
+
+    /// <summary>提醒可能的问题，没有时为 null</summary>
+    public IReadOnlyList<string>? Warnings { get; init; }
+
+    /// <summary>每一帧相对第一帧的秒数</summary>
+    public IReadOnlyList<double> FrameSeconds { get; init; } = [];
+
+    /// <summary>图像类型</summary>
+    public string MimeType { get; init; } = "image/jpeg";
+
+    /// <summary>图像宽度</summary>
+    public int ImageWidth { get; init; }
+
+    /// <summary>图像高度</summary>
+    public int ImageHeight { get; init; }
+
+    /// <summary>Base64 编码的图像</summary>
+    public string Image { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// 动作的结果
+/// </summary>
+internal sealed class ControlActResult
+{
+    /// <summary>是否按计划做完。只表示输入已发出，是否生效要看 <see cref="Details"/> 和画面</summary>
+    public bool Completed { get; init; }
+
+    /// <summary>提前停止的原因，见 <see cref="ActionStopReasons"/></summary>
+    public string? StopReason { get; init; }
+
+    /// <summary>各动作自己的结果，读不出的为 null</summary>
+    public IReadOnlyDictionary<string, object?> Details { get; init; } = new Dictionary<string, object?>();
+
+    /// <summary>附带的画面，至少一张</summary>
+    public IReadOnlyList<ControlActFrame> Frames { get; init; } = [];
+}
+
+/// <summary>
+/// 动作附带的一张画面
+/// </summary>
+/// <param name="Label">截取时机：after 动作之后，elemental_sight 元素视野中，before_release 射出前，after_shot 射出后，around 环顾时，clock 调时间点确认之前</param>
+/// <param name="Frame">画面和状态</param>
+internal sealed record ControlActFrame(string Label, ControlFrame Frame);
+
+/// <summary>
+/// 抬起按键的结果
+/// </summary>
+/// <param name="WasActing">收到请求时是否有动作在进行</param>
+/// <param name="ReleasedKeys">动作当时按住的键</param>
+internal sealed record ControlReleaseResult(bool WasActing, IReadOnlyList<string> ReleasedKeys);
+
+/// <summary>
+/// 一次请求的答复
+/// </summary>
+/// <param name="Envelope">发回客户端的消息</param>
+/// <param name="AfterSent">答复发出后才执行的动作，用于退出程序</param>
+internal sealed record ControlReply(InstanceIpcEnvelope Envelope, Action? AfterSent = null);
+
+/// <summary>
+/// 可以原样告诉客户端的失败
+/// </summary>
+internal sealed class ControlException(string code, string message) : Exception(message)
+{
+    /// <summary>供程序判断的错误码</summary>
+    internal string Code { get; } = code;
+}

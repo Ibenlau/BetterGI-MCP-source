@@ -172,6 +172,8 @@ public partial class App : Application
                 services.AddHostedService(sp => sp.GetRequiredService<InstanceService>());
                 // App Host
                 services.AddHostedService<ApplicationHostService>();
+                // MCP 控制口，排在主界面之后启动，开始接受请求时界面已经就绪
+                services.AddHostedService<Service.Control.ControlService>();
                 // Page resolver service
                 services.AddSingleton<INavigationService, NavigationService>();
                 services.AddSingleton<IUpdateService, UpdateService>();
@@ -336,7 +338,8 @@ public partial class App : Application
             await inferenceRuntime.InitializeAsync();
             await _host.StartAsync();
             ServerTimeHelper.Initialize(_host.Services.GetRequiredService<IServerTimeProvider>());
-            if (InstanceBootstrap.Current.Context.IsRoot)
+            // 协议每个用户只有一份，隔离模式不抢占
+            if (InstanceBootstrap.Current.Context.IsRoot && !LabMode.IsEnabled)
             {
                 await UrlProtocolHelper.RegisterAsync();
             }

@@ -74,6 +74,30 @@
 
 
 
+        <!--  MCP 操控开关：只有 MCP 操控过角色之后才出现  -->
+        <ui:CardControl Margin="0,12,0,0"
+                        Icon="{ui:SymbolIcon Bot24}"
+                        Visibility="{Binding ActionPermission.IsUsed, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <ui:CardControl.Header>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  FontTypography="Body"
+                                  Text="{i18n:T 允许 MCP 操控角色}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 操控期间鼠标由游戏占用，按 Alt+Tab 可切出并中止当前动作；按 F12 急停，急停后需要在这里重新打开}"
+                                  TextWrapping="Wrap" />
+                </Grid>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch Margin="0,0,24,0"
+                             IsChecked="{Binding ActionPermission.IsAllowed, Mode=TwoWay}" />
+        </ui:CardControl>
+
         <!--  更好的原神，启动！  -->
         <ui:CardExpander Margin="0,12,0,12"
                          ContentPadding="0"

@@ -1,4 +1,5 @@
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Helpers;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -121,8 +122,16 @@ public sealed class WebViewInstanceStore
     /// </summary>
     public static string MutexName(string name)
     {
+        return MutexName(name, LabMode.IsEnabled);
+    }
+
+    /// <summary>
+    /// 隔离模式使用单独的互斥体，与另一份 BetterGI 的同名实例互不影响
+    /// </summary>
+    internal static string MutexName(string name, bool isLabMode)
+    {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(name.Trim().ToLowerInvariant()));
-        return $@"Local\BetterGI.WebView.{Convert.ToHexString(bytes, 0, 8)}";
+        return $@"Local\{LabMode.SystemNamePrefix(isLabMode)}.WebView.{Convert.ToHexString(bytes, 0, 8)}";
     }
 
     /// <summary>

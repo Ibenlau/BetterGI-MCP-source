@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Helpers;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Drawing;
@@ -49,7 +50,7 @@ internal sealed class TrayIcon : IDisposable
             Flags = NotifyIconFlags.Message | NotifyIconFlags.Icon | NotifyIconFlags.Tip,
             CallbackMessage = CallbackMessage,
             Icon = _icon.Handle,
-            Tip = "BetterGI",
+            Tip = LabMode.IsEnabled ? LabMode.DisplayName : "BetterGI",
         };
 
         _taskbarCreatedMessage = User32.RegisterWindowMessage("TaskbarCreated");

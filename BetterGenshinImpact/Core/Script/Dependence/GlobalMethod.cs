@@ -21,7 +21,7 @@ public class GlobalMethod
 {
     public static async Task Sleep(int millisecondsTimeout)
     {
-        await Task.Delay(millisecondsTimeout, CancellationContext.Instance.Cts.Token);
+        await TaskHandoff.Instance.SleepAsync(millisecondsTimeout, CancellationContext.Instance.Cts.Token);
     }
     
     public static string GetVersion()

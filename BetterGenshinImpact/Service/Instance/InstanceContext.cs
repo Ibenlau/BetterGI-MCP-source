@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Helpers;
 using System;
 using System.Diagnostics;
 using System.Security.Principal;
@@ -85,18 +86,42 @@ public sealed class InstanceEndpoint
 
 internal static class InstancePipeNames
 {
-    private const string Prefix = "BetterGI.v2.user-";
-
     internal static string ForCurrentUser()
+    {
+        return ForUserSid(GetCurrentUserSid());
+    }
+
+    /// <summary>
+    /// 供 MCP 服务端连接的控制管道
+    /// </summary>
+    internal static string ControlForCurrentUser()
+    {
+        return ControlForUserSid(GetCurrentUserSid(), LabMode.IsEnabled);
+    }
+
+    internal static string ControlForUserSid(string userSid, bool isLabMode)
+    {
+        return $"{LabMode.SystemNamePrefix(isLabMode)}.v2.user-{userSid}.control";
+    }
+
+    private static string GetCurrentUserSid()
     {
         using var identity = WindowsIdentity.GetCurrent();
         var userSid = identity.User
                       ?? throw new InvalidOperationException("无法取得当前 Windows 用户 SID。");
-        return ForUserSid(userSid.Value);
+        return userSid.Value;
     }
 
     internal static string ForUserSid(string userSid)
     {
-        return $"{Prefix}{userSid}.root";
+        return ForUserSid(userSid, LabMode.IsEnabled);
+    }
+
+    /// <summary>
+    /// 隔离模式使用单独的根管道，避免启动请求被转发给另一份 BetterGI
+    /// </summary>
+    internal static string ForUserSid(string userSid, bool isLabMode)
+    {
+        return $"{LabMode.SystemNamePrefix(isLabMode)}.v2.user-{userSid}.root";
     }
 }

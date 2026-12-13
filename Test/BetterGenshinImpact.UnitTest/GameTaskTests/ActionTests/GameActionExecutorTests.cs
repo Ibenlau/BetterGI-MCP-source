@@ -1,0 +1,298 @@
+using System.Diagnostics;
+using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.Observation;
+using OpenCvSharp;
+using Vanara.PInvoke;
+using static BetterGenshinImpact.UnitTest.GameTaskTests.ActionTests.ActionTestHelper;
+
+namespace BetterGenshinImpact.UnitTest.GameTaskTests.ActionTests;
+
+/// <summary>各类动作的主路径</summary>
+public sealed class GameActionExecutorTests
+{
+    [Theory]
+    [InlineData("scene", User32.VK.VK_T)]
+    [InlineData("gadget", User32.VK.VK_Z)]
+    public async Task UseSpecial_ShouldPressBoundKey(string target, User32.VK key)
+    {
+        var game = new FakeActionGame();
+        await Run(game, new GameAction { Kind = "use_special", Target = target });
+        Assert.Equal([key], game.Pressed);
+        Assert.Empty(game.Held);
+    }
+
+    /// <summary>滑过头、提示消失后，要退回能交互的位置</summary>
+    [Fact]
+    public async Task Move_ShouldStepBackWhenPromptIsLost()
+    {
+        FakeActionGame game = null!;
+        var reads = 0;
+        game = new FakeActionGame
+        {
+            State = () => FakeActionGame.World(game.Pressed.Contains(User32.VK.VK_S) || Interlocked.Increment(ref reads) == 3 ? "调查" : null)
+        };
+        var outcome = await Run(game, new GameAction { Kind = "move", Direction = "forward", Seconds = 2, StopAtPrompt = true });
+
+        Assert.Equal("interact_prompt", outcome.StopReason);
+        Assert.Equal([User32.VK.VK_W, User32.VK.VK_S], game.Pressed);
+        Assert.Equal("调查", outcome.Details["prompt"]);
+        Assert.Empty(game.Held);
+    }
+
+    [Fact]
+    public async Task Move_ShouldHoldForRequestedTimeAndReleaseEverything()
+    {
+        var game = new FakeActionGame();
+        var outcome = await Run(game, new GameAction { Kind = "move", Direction = "forward_left", Seconds = 0.5, Sprint = true, Jump = true });
+
+        Assert.True(outcome.Completed);
+        Assert.Equal([User32.VK.VK_W, User32.VK.VK_A, User32.VK.VK_RBUTTON, User32.VK.VK_SPACE], game.Pressed);
+        Assert.Empty(game.Held);
+        Assert.InRange((double)outcome.Details["seconds"]!, 0.45, 0.9);
+        Assert.Empty(Assert.Single(game.HeldWhenObserved));
+    }
+
+    [Theory]
+    [InlineData(true, "interact_prompt")]
+    [InlineData(false, null)]
+    public async Task Move_ShouldStopWhenPromptAppears(bool stopAtPrompt, string? reason)
+    {
+        var reads = 0;
+        var game = new FakeActionGame { State = () => FakeActionGame.World(Interlocked.Increment(ref reads) > 2 ? "调查" : null) };
+        var outcome = await Run(game, new GameAction { Kind = "move", Direction = "forward", Seconds = 1, StopAtPrompt = stopAtPrompt });
+
+        Assert.Equal(reason, outcome.StopReason);
+        Assert.Equal(reason is null, outcome.Completed);
+        Assert.Empty(game.Held);
+    }
+
+    [Fact]
+    public async Task Move_ShouldStopWhenSceneChanges()
+    {
+        var reads = 0;
+        var game = new FakeActionGame
+        {
+            State = () => FakeActionGame.Scene(Interlocked.Increment(ref reads) > 2 ? FrameScenes.Dialog : FrameScenes.World)
+        };
+        var outcome = await Run(game, new GameAction { Kind = "move", Direction = "forward", Seconds = 3 });
+        Assert.Equal("scene_changed", outcome.StopReason);
+        Assert.InRange((double)outcome.Details["seconds"]!, 0, 1);
+    }
+
+    [Fact]
+    public async Task ElementalSight_ShouldObserveWhileHolding()
+    {
+        var game = new FakeActionGame();
+        var outcome = await Run(game, new GameAction { Kind = "elemental_sight", Seconds = 0.5 });
+
+        Assert.Equal("elemental_sight", Assert.Single(outcome.Images).Label);
+        Assert.Equal([User32.VK.VK_MBUTTON], Assert.Single(game.HeldWhenObserved));
+        Assert.Empty(game.Held);
+    }
+
+    [Fact]
+    public async Task AimShot_ShouldObserveBeforeAndAfterShot()
+    {
+        var game = new FakeActionGame();
+        // 真实游戏进入瞄准时镜头会偏几度
+        game.KeyPressed = key => game.Yaw += key == User32.VK.VK_R && game.Pressed.Count == 1 ? -4 : 0;
+        var outcome = await Run(game, new GameAction { Kind = "aim_shot", X = 600, Y = 400, Seconds = 0.2 });
+
+        Assert.Equal(["before_release", "after_shot"], outcome.Images.Select(x => x.Label));
+        Assert.Equal([User32.VK.VK_R, User32.VK.VK_LBUTTON, User32.VK.VK_R], game.Pressed);
+        Assert.Equal([User32.VK.VK_LBUTTON], game.HeldWhenObserved[0]);
+        Assert.Empty(game.HeldWhenObserved[1]);
+        Assert.InRange(game.Yaw, 7, 10);
+    }
+
+    [Fact]
+    public async Task SwitchCharacter_ShouldVerifyAndRetryOnce()
+    {
+        var game = new FakeActionGame();
+        game.State = () => FakeActionGame.World(active: game.Pressed.Count >= 2 ? 3 : 1);
+        var outcome = await Run(game, new GameAction { Kind = "switch_character", Slot = 3 });
+        Assert.Equal([User32.VK.VK_3, User32.VK.VK_3], game.Pressed);
+        Assert.Equal(true, outcome.Details["switched"]);
+
+        // 读不出时不能说成功，也不能说失败
+        var unreadable = new FakeActionGame { State = () => FakeActionGame.World(active: null) };
+        outcome = await Run(unreadable, new GameAction { Kind = "switch_character", Slot = 3 });
+        Assert.Null(outcome.Details["switched"]);
+    }
+
+    /// <summary>界面识别可能出错，只提醒不阻拦</summary>
+    [Theory]
+    [InlineData("look", FrameScenes.Menu)]
+    [InlineData("jump", FrameScenes.Loading)]
+    [InlineData("interact", FrameScenes.World)]
+    [InlineData("attack", FrameScenes.Dialog)]
+    [InlineData("move", FrameScenes.Map)]
+    [InlineData("click_ui", FrameScenes.World)]
+    [InlineData("back", FrameScenes.World)]
+    [InlineData("open", FrameScenes.Dialog)]
+    public async Task UnexpectedScene_ShouldWarnAndGoOn(string kind, string scene)
+    {
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene) };
+        game.MoveCursor(500, 500);
+        var outcome = await Run(game, new GameAction { Kind = kind, TurnDeg = 10, Direction = "forward", Seconds = 0.3, X = 500, Y = 500, Menu = "map" });
+
+        Assert.True(outcome.Completed);
+        Assert.Single(Warnings(outcome));
+        Assert.True(game.Pressed.Count + game.CameraMoves > 0);
+    }
+
+    [Fact]
+    public async Task StaleFrameOrPromptMismatch_ShouldOnlyWarn()
+    {
+        var game = new FakeActionGame { State = () => FakeActionGame.World("拾取 甜甜花") };
+        game.FrameScenes[5] = FrameScenes.Map;
+        var outcome = await Run(game, new GameAction { Kind = "interact", Prompt = "调查", FrameId = 5 });
+        Assert.Equal([User32.VK.VK_F], game.Pressed);
+        Assert.Equal(2, Warnings(outcome).Count);
+
+        game.FrameScenes[6] = FrameScenes.World;
+        Assert.Empty(Warnings(await Run(game, new GameAction { Kind = "interact", Prompt = "甜甜花", FrameId = 6 })));
+    }
+
+    [Fact]
+    public async Task Interact_ShouldDetectDialogAdvance()
+    {
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Dialog) };
+        Assert.Equal(false, (await Run(game, new GameAction { Kind = "interact" })).Details["changed"]);
+
+        game.KeyPressed = _ => game.Thumbnail = Enumerable.Repeat((byte)200, 64 * 36).ToArray();
+        Assert.Equal(true, (await Run(game, new GameAction { Kind = "interact" })).Details["changed"]);
+    }
+
+    /// <summary>同一处两株相同的植物，采走一株后提示文字不变，要看画面</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, null)]
+    public async Task Interact_ShouldCompareImageWhenPromptStaysSame(bool isMoving, bool? changed)
+    {
+        var level = 0;
+        var game = new FakeActionGame { State = () => FakeActionGame.World("甜甜花") };
+        byte[] Image() => Enumerable.Repeat((byte)(game.Pressed.Count * 100 + (isMoving ? level++ % 2 * 50 : 0)), 64 * 36).ToArray();
+        game.ThumbnailSource = Image;
+        Assert.Equal(changed, (await Run(game, new GameAction { Kind = "interact" })).Details["changed"]);
+
+        game.ThumbnailSource = null;
+        Assert.Equal(false, (await Run(game, new GameAction { Kind = "interact" })).Details["changed"]);
+    }
+
+    /// <summary>打开背包时先是认不出的过渡画面，要等认稳了再截图</summary>
+    [Fact]
+    public async Task Open_ShouldWaitForStableScene()
+    {
+        var reads = 0;
+        // 第 1 次是执行前的读取，过渡超过 2 秒，中间还闪过一次
+        var game = new FakeActionGame
+        {
+            State = () => FakeActionGame.Scene(Interlocked.Increment(ref reads) switch
+            {
+                1 => FrameScenes.World,
+                5 => FrameScenes.Menu,
+                <= 13 => FrameScenes.Unknown,
+                _ => FrameScenes.Menu
+            }),
+            ThumbnailSource = () => Enumerable.Repeat((byte)(reads <= 13 ? reads * 15 : 200), 64 * 36).ToArray()
+        };
+        var outcome = await Run(game, new GameAction { Kind = "open", Menu = "map" });
+
+        Assert.Equal(true, outcome.Details["changed"]);
+        Assert.Equal(FrameScenes.Menu, Assert.Single(outcome.Images).Observation.State.Scene);
+        Assert.Equal(16, reads);
+    }
+
+    /// <summary>操控角色时鼠标被游戏锁住，光标移不过去，滚轮照样能切换交互提示</summary>
+    [Fact]
+    public async Task Scroll_ShouldSwitchPromptInWorldWithoutMovingCursor()
+    {
+        var game = new FakeActionGame { IsCursorOnGame = false };
+        game.State = () => FakeActionGame.World(game.Scrolls.Count > 0 ? "调查" : "合成台");
+        var outcome = await Run(game, new GameAction { Kind = "scroll", X = 500, Y = 500, Direction = "down" });
+
+        Assert.True(outcome.Completed);
+        Assert.Equal([-1], game.Scrolls);
+        Assert.Empty(game.CursorPath);
+        Assert.Equal(("合成台", "调查", true), (outcome.Details["prompt"], outcome.Details["promptAfter"], outcome.Details["changed"]));
+        Assert.Empty(Warnings(outcome));
+    }
+
+    [Theory]
+    [InlineData("up", 1)]
+    [InlineData("down", -1)]
+    public async Task Scroll_ShouldSendOneClickAtATime(string direction, int step)
+    {
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu) };
+        // 滚动不会确认任何操作，旁边有敏感文字也放行
+        game.Texts.Add(new ScreenText("强化", 280, 490, 320, 510));
+        var outcome = await Run(game, new GameAction { Kind = "scroll", X = 300, Y = 500, Direction = direction, Clicks = 3 });
+        Assert.True(outcome.Completed);
+        Assert.Equal((300, 500), game.Cursor);
+        Assert.Equal([step, step, step], game.Scrolls);
+        Assert.Empty(game.Pressed);
+        // 画面没变，多半是已经到头
+        Assert.Equal(false, outcome.Details["changed"]);
+    }
+
+    [Fact]
+    public async Task UnboundKey_ShouldBeExplained()
+    {
+        var game = new FakeActionGame();
+        game.UnboundActions.Add(GIActions.SprintMouse);
+        var exception = await Assert.ThrowsAsync<GameActionRejectedException>(
+            () => Run(game, new GameAction { Kind = "move", Direction = "forward", Sprint = true }));
+        Assert.Equal("key_not_bound", exception.Code);
+        Assert.Empty(game.Pressed);
+    }
+
+    [Fact]
+    public async Task Sequence_ShouldRunStepsInOrderWithOneImage()
+    {
+        var game = new FakeActionGame();
+        var outcome = await Run(game, Sequence(
+            new GameAction { Kind = "cast", Skill = "skill" },
+            new GameAction { Kind = "wait", Seconds = 0.2 },
+            new GameAction { Kind = "use_special", Target = "gadget" },
+            new GameAction { Kind = "attack" }));
+
+        Assert.True(outcome.Completed);
+        Assert.Equal([User32.VK.VK_E, User32.VK.VK_Z, User32.VK.VK_LBUTTON], game.Pressed);
+        Assert.Equal(["cast", "wait", "use_special", "attack"], Steps(outcome).Select(x => x["kind"]));
+        Assert.All(Steps(outcome), x => Assert.Equal(true, x["completed"]));
+        Assert.Equal(0, outcome.Details["skipped"]);
+        Assert.Equal("after", Assert.Single(outcome.Images).Label);
+    }
+
+    /// <summary>界面中途像是变了也接着做，由模型看结果判断</summary>
+    [Fact]
+    public async Task Sequence_ShouldKeepGoingWithWarnings()
+    {
+        var game = new FakeActionGame();
+        game.MoveCursor(500, 500);
+        game.State = () => game.Pressed.Count > 0 ? FakeActionGame.Scene(FrameScenes.Dialog) : FakeActionGame.World("对话");
+        var outcome = await Run(game, Sequence(new GameAction { Kind = "interact" }, new GameAction { Kind = "attack" }, new GameAction { Kind = "jump" }));
+
+        Assert.True(outcome.Completed);
+        Assert.Equal([User32.VK.VK_F, User32.VK.VK_LBUTTON, User32.VK.VK_SPACE], game.Pressed);
+        Assert.Equal([false, true, true], Steps(outcome).Select(x => x.ContainsKey("warnings")));
+    }
+
+    /// <summary>走到出现提示只有紧接着交互时才继续，否则位置已经和预想的不同</summary>
+    [Theory]
+    [InlineData("interact", true)]
+    [InlineData("attack", false)]
+    public async Task Sequence_ShouldContinueAfterPromptOnlyToInteract(string next, bool continues)
+    {
+        var game = new FakeActionGame();
+        game.State = () => FakeActionGame.World(game.Pressed.Count > 0 ? "调查" : null);
+        var outcome = await Run(game, Sequence(
+            new GameAction { Kind = "move", Direction = "forward", Seconds = 3 }, new GameAction { Kind = next }));
+
+        Assert.Equal(continues, outcome.Completed);
+        Assert.Equal(continues ? null : ActionStopReasons.InteractPrompt, outcome.StopReason);
+        Assert.Equal(continues ? [User32.VK.VK_W, User32.VK.VK_F] : [User32.VK.VK_W], game.Pressed);
+    }
+}

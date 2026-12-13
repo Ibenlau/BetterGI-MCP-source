@@ -571,7 +571,12 @@ public partial class ScriptService : IScriptService
             return;
         }
 
-        var scriptGroup = project.GroupInfo!;
+        // 不属于任何配置组的临时运行，没有可以保存的地方
+        if (project.GroupInfo is not { } scriptGroup)
+        {
+            return;
+        }
+
         try
         {
             var scriptGroupPath = Global.Absolute(@"User\ScriptGroup");

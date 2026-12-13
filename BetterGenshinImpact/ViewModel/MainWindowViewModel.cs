@@ -54,7 +54,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
     private readonly IInferenceModelDiagnostics _inferenceDiagnostics;
     private readonly InferenceRuntimeService _inferenceRuntime;
     private bool _inferenceStartupHandled;
-    public string Title => $"BetterGI · 更好的原神 · {Global.Version}{(RuntimeHelper.IsDebug ? " · Dev" : string.Empty)}";
+    public string Title => $"BetterGI · 更好的原神 · {Global.Version}{(RuntimeHelper.IsDebug ? " · Dev" : string.Empty)}{(LabMode.IsEnabled ? " · 隔离模式" : string.Empty)}";
     public bool IsChildSessionInstance =>
         InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession;
 
@@ -419,7 +419,11 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
         // 版本是否运行过
         if (Config.CommonConfig.RunForVersion != Global.Version)
         {
-            ModifyFolderSecurity();
+            // 隔离模式不改目录权限
+            if (!LabMode.IsEnabled)
+            {
+                ModifyFolderSecurity();
+            }
 
             // alpha 版本用户每次升级后默认切换到 V6 OCR 模型
             if (Global.Version.Contains("alpha", StringComparison.OrdinalIgnoreCase)
@@ -428,7 +432,11 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
                 Config.OtherConfig.OcrConfig.PaddleOcrModelConfig = PaddleOcrModelConfig.V6;
             }
 
-            Config.CommonConfig.RunForVersion = Global.Version;
+            // 隔离模式跳过了上面的目录权限步骤，不能记为已运行，否则之后正常启动时不会再补上
+            if (!LabMode.IsEnabled)
+            {
+                Config.CommonConfig.RunForVersion = Global.Version;
+            }
         }
 
         // 仅在用户应用新设置后执行友好验证，日常启动不执行古树预热或速度检查。

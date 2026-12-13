@@ -1,0 +1,206 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.GameTask.Observation;
+using Vanara.PInvoke;
+
+namespace BetterGenshinImpact.GameTask.Actions;
+
+/// <summary>
+/// 执行动作：看护、分派和连续动作。各类动作的做法在各自的类里。一次只执行一个，互斥由调用方保证
+/// </summary>
+internal sealed class GameActionExecutor
+{
+    /// <summary>单次动作的最长时间，含读取画面</summary>
+    private static readonly TimeSpan ActionTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>调时间、战斗、传送和连着做几个动作的最长时间。要短于客户端等待答复的时间</summary>
+    private static readonly TimeSpan LongActionTimeout = TimeSpan.FromSeconds(40);
+
+    private readonly IActionGame _game;
+    private readonly CameraActions _camera;
+    private readonly MovementActions _movement;
+    private readonly CombatActions _combat;
+    private readonly UiActions _ui;
+    private readonly ClockActions _clock;
+    private readonly TaskActions _tasks;
+    private ActionGuard? _guard;
+
+    internal GameActionExecutor(IActionGame game)
+    {
+        _game = game;
+        _camera = new CameraActions(game);
+        _movement = new MovementActions(game);
+        _combat = new CombatActions(game, _camera);
+        _ui = new UiActions(game);
+        _clock = new ClockActions(game);
+        _tasks = new TaskActions(game);
+    }
+
+    /// <summary>正按住的键</summary>
+    internal IReadOnlyList<User32.VK> HeldKeys => Volatile.Read(ref _guard)?.HeldKeys ?? [];
+
+    /// <summary>停止正在执行的动作并抬起它按住的键</summary>
+    /// <returns>是否有动作在执行</returns>
+    internal bool Stop(string reason)
+    {
+        var guard = Volatile.Read(ref _guard);
+        guard?.Stop(reason);
+        return guard is not null;
+    }
+
+    /// <summary>
+    /// 执行一个动作，参数已在控制口校验过
+    /// </summary>
+    /// <param name="action">动作</param>
+    /// <param name="disconnected">客户端断开时触发，按键会立即抬起</param>
+    /// <exception cref="GameActionRejectedException">碰到安全红线，或客观上做不到</exception>
+    /// <exception cref="OperationCanceledException">客户端已断开</exception>
+    internal async Task<GameActionOutcome> RunAsync(GameAction action, CancellationToken disconnected)
+    {
+        var outcome = new GameActionOutcome();
+        var timeout = action.Kind is GameActionKinds.SetTime or GameActionKinds.Fight or GameActionKinds.Teleport or GameActionKinds.Sequence
+            ? LongActionTimeout
+            : ActionTimeout;
+        using (var guard = new ActionGuard(_game, timeout, disconnected))
+        {
+            // 识别画面之前就开始看护，这期间也要能停下
+            Volatile.Write(ref _guard, guard);
+            try
+            {
+                var before = _game.ReadState();
+                guard.Token.ThrowIfCancellationRequested();
+                if (action.FrameId is { } frameId && _game.GetFrameScene(frameId) is { } scene && scene != before.Scene)
+                {
+                    outcome.Warn($"决定这个动作时的界面是 {scene}，执行时像是 {before.Scene}，请核对结果。");
+                }
+
+                await PerformAsync(action, before, guard, outcome).ConfigureAwait(false);
+                outcome.Completed = outcome.StopReason is null;
+            }
+            catch (OperationCanceledException) when (guard.StopReason is not null)
+            {
+                outcome.StopReason = guard.StopReason;
+            }
+            finally
+            {
+                Volatile.Write(ref _guard, null);
+            }
+        }
+
+        disconnected.ThrowIfCancellationRequested();
+        // 时钟页的图是中途截的，还要再附一张做完之后的
+        if (outcome.Images.All(x => x.Label == ClockActions.ClockLabel))
+        {
+            await Task.Delay(ActionTools.SettleDuration, disconnected).ConfigureAwait(false);
+            outcome.Images.Add(new GameActionImage("after", await _game.ObserveAsync(outcome.Images.Count + 1, disconnected).ConfigureAwait(false)));
+        }
+
+        outcome.ShowWarnings();
+        return outcome;
+    }
+
+    /// <summary>附上警告后执行。界面识别可能出错，所以除了消耗资源的点击，其余只提醒不阻拦</summary>
+    private Task PerformAsync(GameAction action, FrameState before, ActionGuard guard, GameActionOutcome outcome)
+    {
+        foreach (var note in action.Notes.Concat(SceneAdvice.Get(action, before)))
+        {
+            outcome.Warn(note);
+        }
+
+        // 左键在界面里就是点击，同样要拦下消耗资源的操作
+        if (action.Kind is GameActionKinds.Attack or GameActionKinds.AimShot && !before.Scene.IsPlaying())
+        {
+            var (x, y) = _game.GetCursor() ?? throw ClickSafety.Covered();
+            ClickSafety.EnsureAllowed(_game, x, y);
+        }
+
+        return action.Kind switch
+        {
+            GameActionKinds.Look => _camera.LookAsync(action.TurnDeg, action.YawDeg, action.PitchDeg, guard, outcome),
+            GameActionKinds.LookAt => _camera.LookAtAsync(action.X!.Value, action.Y!.Value, guard, outcome),
+            GameActionKinds.LookAround => _camera.LookAroundAsync(guard, outcome),
+            GameActionKinds.Move => _movement.MoveAsync(action, before, guard, outcome),
+            GameActionKinds.Jump => _movement.JumpAsync(action.Glide, guard),
+            GameActionKinds.Drop => guard.PressAsync(_game.RequireKey(GIActions.Drop), ActionTools.TapDuration),
+            GameActionKinds.Interact => _ui.InteractAsync(before, guard, outcome),
+            GameActionKinds.ElementalSight => _combat.ElementalSightAsync(action.SecondsOr(1.5), guard, outcome),
+            GameActionKinds.SwitchCharacter => _combat.SwitchCharacterAsync(action.Slot!.Value, before, guard, outcome),
+            GameActionKinds.Cast => guard.PressAsync(
+                _game.RequireKey(action.Skill == "burst" ? GIActions.ElementalBurst : GIActions.ElementalSkill),
+                action.Seconds is null ? ActionTools.TapDuration : action.SecondsOr(0)),
+            GameActionKinds.Attack => guard.PressAsync(
+                _game.RequireKey(GIActions.NormalAttack), action.Seconds is null ? ActionTools.TapDuration : action.SecondsOr(0)),
+            GameActionKinds.UseSpecial => guard.PressAsync(
+                _game.RequireKey(action.Target == "gadget" ? GIActions.QuickUseGadget : GIActions.InteractionInSomeMode),
+                action.Seconds is null ? ActionTools.TapDuration : action.SecondsOr(0)),
+            GameActionKinds.AimShot => _combat.AimShotAsync(action, guard, outcome),
+            GameActionKinds.ClickUi => _ui.ClickUiAsync(action.X!.Value, action.Y!.Value, guard, outcome),
+            GameActionKinds.Scroll => _ui.ScrollAsync(action, before, guard, outcome),
+            GameActionKinds.Open => _ui.ChangeSceneAsync(_game.RequireKey(UiActions.Menus[action.Menu!]), before, guard, outcome),
+            GameActionKinds.Back => _ui.ChangeSceneAsync(User32.VK.VK_ESCAPE, before, guard, outcome),
+            GameActionKinds.SetTime => _clock.SetTimeAsync(action.Hour!.Value, action.Minute ?? 0, before, guard, outcome),
+            GameActionKinds.Fight => _tasks.FightAsync(action, guard, outcome),
+            GameActionKinds.Teleport => _tasks.TeleportAsync(action, guard, outcome),
+            GameActionKinds.Sequence => RunStepsAsync(action.Steps!, before, guard, outcome),
+            GameActionKinds.Wait => guard.DelayAsync(action.SecondsOr(1)),
+            _ => throw new InvalidOperationException($"未处理的动作：{action.Kind}")
+        };
+    }
+
+    /// <summary>
+    /// 连着做几个动作。有一步没做成就停下，后面的不再做。
+    /// 全程共用一个看护，急停、失焦、断线会中止整串动作
+    /// </summary>
+    private async Task RunStepsAsync(IReadOnlyList<GameAction> steps, FrameState before, ActionGuard guard, GameActionOutcome outcome)
+    {
+        var results = new List<Dictionary<string, object?>>();
+        outcome.Details["steps"] = results;
+        outcome.Details["skipped"] = steps.Count;
+        var state = before;
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var step = steps[i];
+            var stepOutcome = new GameActionOutcome();
+            var result = stepOutcome.Details;
+            result["kind"] = step.Kind;
+            result["completed"] = false;
+            results.Add(result);
+            outcome.Details["skipped"] = steps.Count - i - 1;
+            try
+            {
+                if (i > 0)
+                {
+                    state = _game.ReadState();
+                }
+
+                await PerformAsync(step, state, guard, stepOutcome).ConfigureAwait(false);
+            }
+            catch (GameActionRejectedException exception) when (i > 0)
+            {
+                result["problem"] = exception.Message;
+                stepOutcome.ShowWarnings();
+                outcome.StopReason = ActionStopReasons.StepRejected;
+                return;
+            }
+
+            stepOutcome.ShowWarnings();
+            if (stepOutcome.StopReason is not { } reason)
+            {
+                result["completed"] = true;
+                continue;
+            }
+
+            result["stopReason"] = reason;
+            // 走到出现提示再交互，是有意安排的；其他情况下提前停下，后面的步骤就不再可靠
+            if (reason != ActionStopReasons.InteractPrompt || i + 1 == steps.Count || steps[i + 1].Kind != GameActionKinds.Interact)
+            {
+                outcome.StopReason = reason;
+                return;
+            }
+        }
+    }
+}

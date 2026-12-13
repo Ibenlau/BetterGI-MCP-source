@@ -41,6 +41,11 @@ public class CommandLineOptions
     public int? RestartFromProcessId { get; }
 
     /// <summary>
+    /// 是否通过 --lab 开启开发隔离模式。判断当前进程是否处于隔离模式请用 <see cref="LabMode.IsEnabled"/>。
+    /// </summary>
+    public bool IsLabMode { get; }
+
+    /// <summary>
     /// startOneDragon 时可选的配置名称（第 3 个参数）
     /// </summary>
     public string? OneDragonConfigName { get; }
@@ -70,7 +75,8 @@ public class CommandLineOptions
         BetterGiInstanceType instanceType = BetterGiInstanceType.Primary,
         bool hasExplicitInstanceType = false,
         int? restartFromProcessId = null,
-        string? instanceName = null)
+        string? instanceName = null,
+        bool isLabMode = false)
     {
         Action = action;
         OneDragonConfigName = oneDragonConfigName;
@@ -79,6 +85,7 @@ public class CommandLineOptions
         HasExplicitInstanceType = hasExplicitInstanceType;
         RestartFromProcessId = restartFromProcessId;
         InstanceName = instanceName;
+        IsLabMode = isLabMode;
     }
 
     internal static CommandLineOptions Parse(string[] args)
@@ -88,6 +95,7 @@ public class CommandLineOptions
         var hasExplicitInstanceType = false;
         int? restartFromProcessId = null;
         string? instanceName = null;
+        var isLabMode = false;
         var commandArgs = new List<string>();
 
         for (var index = 0; index < launchArgs.Length; index++)
@@ -129,6 +137,12 @@ public class CommandLineOptions
                 {
                     restartFromProcessId = parsedProcessId;
                 }
+                continue;
+            }
+
+            if (argument.Equals(LabMode.Argument, StringComparison.OrdinalIgnoreCase))
+            {
+                isLabMode = true;
                 continue;
             }
 
@@ -183,7 +197,8 @@ public class CommandLineOptions
                 instanceType,
                 hasExplicitInstanceType,
                 restartFromProcessId,
-                instanceName);
+                instanceName,
+                isLabMode);
         }
     }
 

@@ -75,6 +75,7 @@ public sealed class WebViewInstanceLauncher(
         startInfo.ArgumentList.Add(CommandLineOptions.InstanceNameArgument);
         startInfo.ArgumentList.Add(name);
         startInfo.ArgumentList.Add("start");
+        LabMode.AppendTo(startInfo.ArgumentList, LabMode.IsEnabled);
         return startInfo;
     }
 }

@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Helpers;
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -18,7 +19,7 @@ internal sealed record ChildSessionCredential(string UserName, string Password);
 /// </summary>
 internal static class ChildSessionCredentialStore
 {
-    private const string TargetName = "BetterGI/ChildSession";
+    private static readonly string TargetName = CredentialTargetName(LabMode.IsEnabled);
     private const uint CredTypeGeneric = 1;
     private const uint CredPersistLocalMachine = 2;
     private const int ErrorNotFound = 1168;
@@ -27,6 +28,14 @@ internal static class ChildSessionCredentialStore
     private const int CredUiWinGeneric = 0x1;
     private const int CredPackGenericCredentials = 0x4;
     private const int MaxCredentialFieldLength = 1024;
+
+    /// <summary>
+    /// 凭据在 Windows 凭据管理器中的名称，隔离模式单独保存，不覆盖正常使用的那份
+    /// </summary>
+    internal static string CredentialTargetName(bool isLabMode)
+    {
+        return $"{LabMode.SystemNamePrefix(isLabMode)}/ChildSession";
+    }
 
     public static bool Exists()
     {
