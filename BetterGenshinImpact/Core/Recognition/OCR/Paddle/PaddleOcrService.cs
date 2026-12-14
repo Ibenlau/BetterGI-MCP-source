@@ -177,7 +177,7 @@ public class PaddleOcrService : IOcrService, IDisposable
                 "sw", "tl", "tr", "uz", "vi", "french", "german"
             };
             HashSet<string> ocrV5Langs = new(StringComparer.OrdinalIgnoreCase)
-                { "zh", "chi", "zho", "en", "japan", "jp" };
+                { "zh", "chi", "zho", "en", "japan", "jp", "ja" };
             // HashSet<string> SPECIAL_LANGS = new(StringComparer.OrdinalIgnoreCase)
             //     { "ch", "chinese_cht", "en", "japan", "korean" };
 
@@ -236,7 +236,7 @@ public class PaddleOcrService : IOcrService, IDisposable
                     {
                         return V4En;
                     }
-                    else if (name.Equals("zh-hant") || name.Equals("zh-tw") || name.Equals("zh-hk"))
+                    else if (name.Equals("zh-hant") || name.Equals("zh-tw") || name.Equals("zh-hk") || name.Equals("ja"))
                     {
                         return V5;
                     }

@@ -5,7 +5,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Mask;
-using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Model.Area;
@@ -164,7 +163,7 @@ internal sealed class GameFrameObserver
     {
         using var region = ToRegion(Capture(runtime.Capture));
         double width = region.Width, height = region.Height;
-        return OcrFactory.Paddle.OcrResult(region.SrcMat).Regions
+        return ScreenTextOcr.Service.OcrResult(region.SrcMat).Regions
             .Select(x =>
             {
                 var rect = x.Rect.BoundingRect();

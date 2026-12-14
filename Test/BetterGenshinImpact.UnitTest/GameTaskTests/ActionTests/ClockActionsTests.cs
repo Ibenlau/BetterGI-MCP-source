@@ -62,6 +62,15 @@ public sealed class ClockActionsTests
         Assert.InRange(Math.Abs(end.X * 1.92 - x) + Math.Abs(end.Y * 1.08 - y), 0, 0.01);
     }
 
+    /// <summary>游戏是别的语言、标题一个词都认不出时，靠两个时间的位置认时钟页</summary>
+    [Fact]
+    public async Task SetTime_ShouldNotDependOnGameLanguage()
+    {
+        var game = new FakeClock { Title = "????" };
+        var outcome = await Run(game.Game, new GameAction { Kind = "set_time", Hour = 7 });
+        Assert.Equal(true, outcome.Details["timeSet"]);
+    }
+
     [Theory]
     [InlineData(false, true, "派蒙菜单没有打开")]
     [InlineData(true, false, "没有打开时钟页")]
@@ -174,7 +183,7 @@ public sealed class ClockActionsTests
         private void Show(string current, string target)
         {
             Game.Texts.Clear();
-            Game.Texts.Add(new ScreenText("当前时间", 474, 320, 526, 348));
+            Game.Texts.Add(new ScreenText(Title, 474, 320, 526, 348));
             Game.Texts.Add(new ScreenText(current, 474, 385, 526, 414));
             Game.Texts.Add(new ScreenText(target, 474, 519, 526, 548));
             Game.Texts.Add(target == current || current == "06:45"
@@ -183,6 +192,8 @@ public sealed class ClockActionsTests
         }
 
         public FakeActionGame Game { get; }
+
+        public string Title { get; init; } = "当前时间";
 
         public string Current { get; init; } = "04:17";
 

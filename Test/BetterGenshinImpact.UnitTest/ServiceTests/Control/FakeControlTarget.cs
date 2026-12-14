@@ -25,6 +25,9 @@ internal sealed class FakeControlTarget : IControlTarget
 
     public ControlFrameRequest? FrameRequest { get; private set; }
 
+    /// <summary>设置后截图一直不返回，中止时完成</summary>
+    public TaskCompletionSource? FrameAborted { get; set; }
+
     public TaskCompletionSource ShutdownCalled { get; } = new();
 
     public ControlStatus GetStatus() => new() { Version = "0.68.0", ProcessId = 4321, TaskRunning = true, Group = "每日" };
@@ -76,12 +79,18 @@ internal sealed class FakeControlTarget : IControlTarget
         return Task.FromResult(new ControlRun { Id = 1, Kind = "inventory", Running = true });
     }
 
-    public Task<ControlFrame> GetFrameAsync(ControlFrameRequest request, CancellationToken cancellationToken)
+    public ControlSubscription SubscribeRoutes() => new() { Id = 1, Running = true };
+
+    public async Task<ControlFrame> GetFrameAsync(ControlFrameRequest request, CancellationToken cancellationToken)
     {
         FrameRequest = request;
-        return Frame is null
-            ? Task.FromException<ControlFrame>(new ControlException("game_not_attached", "还没有连接游戏。"))
-            : Task.FromResult(Frame);
+        if (FrameAborted is not null)
+        {
+            await using var registration = cancellationToken.Register(() => FrameAborted.TrySetResult());
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        return Frame ?? throw new ControlException("game_not_attached", "还没有连接游戏。");
     }
 
     /// <summary>设置后用真正的执行器执行动作</summary>

@@ -35,6 +35,9 @@ internal interface IControlTarget
     /// <summary>打开背包数物品，启动后立即返回</summary>
     Task<ControlRun> CountItemsAsync(IReadOnlyList<string> names, CancellationToken cancellationToken);
 
+    /// <summary>下载并订阅采集路线，启动后立即返回</summary>
+    ControlSubscription SubscribeRoutes();
+
     /// <summary>截取游戏画面并读取状态，参数已经过校验。现在不能截图时抛出 <see cref="ControlException"/></summary>
     Task<ControlFrame> GetFrameAsync(ControlFrameRequest request, CancellationToken cancellationToken);
 

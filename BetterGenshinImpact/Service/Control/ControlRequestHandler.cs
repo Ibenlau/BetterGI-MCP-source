@@ -22,7 +22,7 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
     /// </summary>
     /// <param name="request">请求</param>
     /// <param name="clientProcessId">客户端进程</param>
-    /// <param name="disconnected">客户端断开时触发，只用来中止动作；其余操作一旦接受就会做完</param>
+    /// <param name="disconnected">客户端断开时触发，只用来中止截图和动作；其余操作一旦接受就会做完</param>
     /// <param name="cancellationToken">控制口关闭时触发</param>
     internal async Task<ControlReply> HandleAsync(
         InstanceIpcEnvelope request,
@@ -78,10 +78,14 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
                     logger.LogInformation("控制口：数背包 {Names}，来自进程 {ProcessId}", string.Join("、", names), clientProcessId);
                     return Ok(await target.CountItemsAsync(names, cancellationToken).ConfigureAwait(false));
 
+                case ControlOperations.RoutesSubscribe:
+                    logger.LogInformation("控制口：订阅采集路线，来自进程 {ProcessId}", clientProcessId);
+                    return Ok(target.SubscribeRoutes());
+
                 case ControlOperations.Frame:
                     var frameRequest = ControlInput.ReadFrame(request.Data);
                     logger.LogDebug("控制口：截取画面，{Frames} 帧，来自进程 {ProcessId}", frameRequest.Frames, clientProcessId);
-                    return Ok(await target.GetFrameAsync(frameRequest, cancellationToken).ConfigureAwait(false));
+                    return Ok(await target.GetFrameAsync(frameRequest, disconnected).ConfigureAwait(false));
 
                 case ControlOperations.Act:
                     var action = ControlInput.ReadAction(request.Data);

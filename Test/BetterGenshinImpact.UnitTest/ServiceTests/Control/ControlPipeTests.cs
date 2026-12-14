@@ -130,6 +130,33 @@ public sealed class ControlPipeTests : IAsyncDisposable
         Assert.Equal(["风车菊", "薄荷"], _target.CountedNames);
     }
 
+    [Fact]
+    public async Task RoutesSubscribe_ShouldReturnImmediately()
+    {
+        await using var client = await ConnectAsync();
+        var response = await SendAsync(client, Request("routes.subscribe"));
+        Assert.True((bool)response["success"]!);
+        Assert.True((bool)response["data"]!["running"]!);
+    }
+
+    [Fact]
+    public void RoutesSubscribe_ShouldSkipCategoriesThatAlreadyHaveRoutes()
+    {
+        var root = Directory.CreateTempSubdirectory("bgi-routes-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "矿物"));
+            var mine = Directory.CreateDirectory(Path.Combine(root, "地方特产", "自己录的")).FullName;
+            File.WriteAllText(Path.Combine(mine, "1.json"), "{}");
+            // 导入会清空原文件夹，用户已有的路线不能动
+            Assert.Equal(["矿物", "食材与炼金"], ControlRouteSubscriber.GetMissing(root));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     [Theory]
     [InlineData("project.run", null, "invalid_request")]
     [InlineData("project.run", """{"routes":[]}""", "invalid_request")]
@@ -273,6 +300,22 @@ public sealed class ControlPipeTests : IAsyncDisposable
     }
 
     /// <summary>验收标准：客户端消失后 500 毫秒内抬起所有按键</summary>
+    [Fact]
+    public async Task Frame_ShouldStopAfterClientDisappears()
+    {
+        _target.FrameAborted = new TaskCompletionSource();
+        await using (var client = await ConnectAsync())
+        {
+            await client.WriteAsync(Frame(Request("frame", """{"frames":6,"seconds":5}""")));
+            await WaitUntilAsync(() => _target.FrameRequest is not null);
+            Assert.False(_target.FrameAborted.Task.IsCompleted);
+        }
+
+        await _target.FrameAborted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await using var next = await ConnectAsync();
+        Assert.True((bool)(await SendAsync(next, Request("status")))["success"]!);
+    }
+
     [Fact]
     public async Task Act_ShouldReleaseKeysSoonAfterClientDisappears()
     {

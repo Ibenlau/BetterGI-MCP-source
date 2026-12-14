@@ -142,6 +142,105 @@ public sealed class ActionSafetyTests
         Assert.Equal(isBlocked, ClickSafety.FindBlockedWord(texts, 650, 715) is not null);
     }
 
+    /// <summary>宽按钮的两头离文字很远，也要拦；并排的另一个按钮不受牵连</summary>
+    [Theory]
+    [InlineData(620, 935, true)]
+    [InlineData(775, 960, true)]
+    [InlineData(700, 948, true)] // 点在价格上
+    [InlineData(570, 935, false)]
+    public void ClickSafety_ShouldCoverWholeWideButton(int x, int y, bool isBlocked)
+    {
+        List<ScreenText> texts = [new("颂愿1次", 672, 905, 712, 930), new("×160", 684, 936, 718, 960), new("预览", 510, 925, 550, 945),
+            new("UID: 100000000", 690, 976, 780, 990)];
+        Assert.Equal(isBlocked, ClickSafety.FindBlockedWord(texts, x, y) is not null);
+    }
+
+    /// <summary>天赋升级的按钮左边有个圆圈，离文字更远。升级确认框可能只列出材料和摩拉，也要拦；血量不算</summary>
+    [Fact]
+    public void ClickSafety_ShouldBlockTalentLevelUp()
+    {
+        Assert.NotNull(ClickSafety.FindBlockedWord([new ScreenText("Level UP", 126, 930, 192, 958)], 30, 944));
+
+        ScreenText ok = new("OK", 641, 832, 667, 856);
+        Assert.NotNull(ClickSafety.FindBlockedWord([ok, new ScreenText("13451246/120000", 473, 745, 591, 770)], 526, 844));
+        Assert.Null(ClickSafety.FindBlockedWord([ok, new ScreenText("30262 / 45262", 466, 925, 534, 945)], 654, 844));
+    }
+
+    /// <summary>V6 模型对红线词的已知误认，也要拦下</summary>
+    [Theory]
+    [InlineData("摧毀")]
+    [InlineData("制除")]
+    [InlineData("精鍊")]
+    [InlineData("アクティプ化")]
+    public void ClickSafety_ShouldBlockKnownMisreads(string button)
+    {
+        Assert.NotNull(ClickSafety.FindBlockedWord([new ScreenText(button, 600, 700, 700, 730)], 650, 715));
+    }
+
+    /// <summary>不看游戏语言，每种客户端的消耗类按钮都要拦，确认框要看整个界面</summary>
+    [Theory]
+    [InlineData("祈願", "確定", "消耗樹脂")]
+    [InlineData("アンロック", "OK", "天然樹脂")]
+    [InlineData("Enhance", "Confirm", "Use Primogems ×160")]
+    [InlineData("Vœux ×10", "Confirmer", "Démantèlement")]
+    [InlineData("Distruggi", "Conferma", "Resina originale")]
+    public void ClickSafety_ShouldBlockInEveryLanguage(string button, string confirm, string elsewhere)
+    {
+        Assert.NotNull(ClickSafety.FindBlockedWord([new ScreenText(button, 600, 700, 700, 730)], 650, 715));
+        Assert.NotNull(ClickSafety.FindBlockedWord([new ScreenText(confirm, 600, 700, 700, 730), new ScreenText(elsewhere, 400, 400, 600, 430)], 650, 715));
+        Assert.Null(ClickSafety.FindBlockedWord([new ScreenText(confirm, 600, 700, 700, 730)], 650, 715));
+    }
+
+    /// <summary>这些界面的按钮只写“制造”“定义”或价格，要靠左上角的标题认出来</summary>
+    [Theory]
+    [InlineData("还圣奥迹")]
+    [InlineData("圣遗物定义")]
+    [InlineData("珍珠纪行")]
+    [InlineData("圣遗物萃取")]
+    [InlineData("转化")]
+    [InlineData("每十次颂愿必出四星或以上物品")]
+    [InlineData("聖遺物廻聖")]
+    [InlineData("星願を10回すると、必ず★4以上のアイテムを獲得できます")]
+    [InlineData("天賦LvUP")]
+    [InlineData("Artifact Reshaping")]
+    [InlineData("Définition d'artéfact")]
+    [InlineData("Offerte mistiche")]
+    public void ClickSafety_ShouldJudgeUnclearButtonsByTitle(string title)
+    {
+        List<ScreenText> texts = [new(title, 60, 30, 200, 60), new("制造", 800, 900, 900, 930)];
+        Assert.NotNull(ClickSafety.FindBlockedWord(texts, 850, 915));
+    }
+
+    /// <summary>西文要整词相同，大小写、重音、撇号不影响；中文、日文包含就算</summary>
+    [Theory]
+    [InlineData("FORGE", "forge", true)]
+    [InlineData("Don't forget this", "forge", false)]
+    [InlineData("Améliorer l'arme", "ameliorer", true)]
+    [InlineData("Vœux", "voeux", true)]
+    [InlineData("Level  Up!", "level up", true)]
+    [InlineData("LevelUp", "level up", true)]
+    [InlineData("PurchaseGenesis Crystals", "genesis crystals", true)]
+    [InlineData("Questo pupazzo", "top up", false)] // 去掉空格后不能跨词命中
+    [InlineData("into puppets", "top up", false)]
+    [InlineData("Wishx10", "wish", true)] // 数量和词连在一起
+    [InlineData("20Resin", "resin", true)]
+    [InlineData("レベルアップする", "レベルアップ", true)]
+    [InlineData("ガチャ", "カチャ", false)] // 去重音不能把假名的浊点也去掉
+    public void ScreenWords_ShouldMatchAcrossLanguages(string text, string word, bool isFound)
+    {
+        Assert.Equal(isFound, ScreenWords.Find(text, [word]) is not null);
+    }
+
+    [Theory]
+    [InlineData("O Confirm", "confirm", true)]
+    [InlineData("CONFIRMER", "confirmer", true)]
+    [InlineData("はい", "はい", true)]
+    [InlineData("Confirm your email address", "confirm", false)]
+    public void ScreenWords_ShouldRecognizeButtons(string text, string name, bool isButton)
+    {
+        Assert.Equal(isButton, ScreenWords.IsButton(text, [name]));
+    }
+
     [Fact]
     public async Task Guard_ShouldReleaseExpiredKeyAndRefuseInputAfterStop()
     {

@@ -34,6 +34,9 @@ internal static class ControlOperations
     /// <summary>打开背包数物品。启动后立即返回，结果从状态里查</summary>
     internal const string InventoryCount = "inventory.count";
 
+    /// <summary>下载脚本仓库并订阅采集路线。启动后立即返回，结果从状态里查</summary>
+    internal const string RoutesSubscribe = "routes.subscribe";
+
     /// <summary>截取游戏画面并读取状态，只看不动</summary>
     internal const string Frame = "frame";
 
@@ -78,6 +81,9 @@ internal sealed class ControlStatus
 
     /// <summary>由控制口临时运行的路线、脚本或数背包。没有运行过为 null，结束后保留到下一次运行</summary>
     public ControlRun? Run { get; init; }
+
+    /// <summary>由控制口订阅采集路线的情况。没有订阅过为 null，结束后保留到下一次</summary>
+    public ControlSubscription? Subscription { get; init; }
 
     /// <summary>截图器是否已启动并绑定游戏</summary>
     public bool GameAttached { get; init; }
@@ -176,6 +182,30 @@ internal sealed record ControlRun
 
     /// <summary>数背包时认出的账号代号，供客户端分账号记录哪些路线跑过。不是 UID 本身，认不出为 null</summary>
     public string? Account { get; init; }
+}
+
+/// <summary>
+/// 一次订阅采集路线的情况
+/// </summary>
+internal sealed record ControlSubscription
+{
+    /// <summary>编号，每次递增，BetterGI 重启后重新计数</summary>
+    public long Id { get; init; }
+
+    /// <summary>是否还在下载或导入</summary>
+    public bool Running { get; init; }
+
+    /// <summary>进行中时，正在做什么</summary>
+    public string? Progress { get; init; }
+
+    /// <summary>是否被客户端取消</summary>
+    public bool Cancelled { get; init; }
+
+    /// <summary>没能完成的原因</summary>
+    public string? Problem { get; init; }
+
+    /// <summary>这次新订阅的分类。原来就有路线的分类不动，所以可能是空的</summary>
+    public IReadOnlyList<string> Added { get; init; } = [];
 }
 
 /// <summary>

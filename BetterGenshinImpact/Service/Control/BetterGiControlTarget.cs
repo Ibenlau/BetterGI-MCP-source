@@ -48,6 +48,7 @@ internal sealed class BetterGiControlTarget(IServiceProvider serviceProvider, IL
     private readonly ActionPermission _permission = ActionPermission.Instance;
     private readonly TaskHandoff _handoff = TaskHandoff.Instance;
     private readonly ControlScriptRunner _scriptRunner = new(ActionPermission.Instance, logger);
+    private readonly ControlRouteSubscriber _routeSubscriber = new(logger);
 
     /// <summary>上一个操控的客户端和它最后一次动作的时刻</summary>
     private (int? ProcessId, long Time)? _controller;
@@ -81,6 +82,7 @@ internal sealed class BetterGiControlTarget(IServiceProvider serviceProvider, IL
             Group = progress?.CurrentScriptGroupName,
             Project = _scriptRunner.IsRunning ? RunnerContext.Instance.CurrentScriptProject?.Name : progress?.CurrentScriptGroupProjectInfo?.Name,
             Run = _scriptRunner.Current,
+            Subscription = _routeSubscriber.Current,
             GameAttached = TaskContext.Instance().IsInitialized,
             ActionsAllowed = _permission.IsAllowed,
             HeldKeys = ToNames(_runningExecutor?.HeldKeys)
@@ -89,7 +91,7 @@ internal sealed class BetterGiControlTarget(IServiceProvider serviceProvider, IL
 
     public async Task<ControlCancelResult> CancelTaskAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var wasRunning = IsTaskRunning;
+        var wasRunning = _routeSubscriber.Cancel() | IsTaskRunning;
         _runningExecutor?.Stop(ActionStopReasons.Released);
         // 独立任务在等待游戏启动时还没有拿到任务锁，所以无论如何都取消一次
         CancellationContext.Instance.ManualCancel();
@@ -223,6 +225,8 @@ internal sealed class BetterGiControlTarget(IServiceProvider serviceProvider, IL
     {
         return StartRunAsync(() => _scriptRunner.CountItems(names), cancellationToken);
     }
+
+    public ControlSubscription SubscribeRoutes() => _routeSubscriber.Start();
 
     private async Task<ControlRun> StartRunAsync(Func<ControlRun> start, CancellationToken cancellationToken)
     {

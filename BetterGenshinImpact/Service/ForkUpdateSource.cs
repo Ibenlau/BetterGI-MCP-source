@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Model;
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Windows;
 using Newtonsoft.Json.Linq;
 
@@ -53,7 +54,7 @@ internal static class ForkUpdateSource
         }
         catch (Exception) when (isManual)
         {
-            await ThemedMessageBox.WarningAsync("暂时连不上增强版的发布页，请稍后再试。");
+            await ThemedMessageBox.WarningAsync(I18nService.Instance.Translate("暂时连不上增强版的发布页，请稍后再试。"));
             return;
         }
 
@@ -61,7 +62,7 @@ internal static class ForkUpdateSource
         {
             if (isManual)
             {
-                await ThemedMessageBox.InformationAsync("当前已是最新版本！");
+                await ThemedMessageBox.InformationAsync(I18nService.Instance.Translate("当前已是最新版本！"));
             }
 
             return;
@@ -73,8 +74,8 @@ internal static class ForkUpdateSource
         }
 
         var answer = await ThemedMessageBox.QuestionAsync(
-            $"增强版有新版本 {newVersion}，是否打开下载页？\n选“否”不再提醒这个版本，选“取消”下次再说。",
-            "发现新版本",
+            string.Format(I18nService.Instance.Translate("增强版有新版本 {0}，是否打开下载页？\n选“否”不再提醒这个版本，选“取消”下次再说。"), newVersion),
+            I18nService.Instance.Translate("发现新版本"),
             MessageBoxButton.YesNoCancel);
         if (answer == MessageBoxResult.Yes)
         {

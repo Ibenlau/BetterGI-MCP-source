@@ -29,7 +29,7 @@ public sealed class GameTextService
     /// <summary>
     /// 游戏文本表支持的语言，也是游戏语言下拉框的数据源。
     /// </summary>
-    public static IReadOnlyList<string> SupportedLanguages { get; } = ["zh-Hans", "zh-Hant", "en", "fr", "it"];
+    public static IReadOnlyList<string> SupportedLanguages { get; } = ["zh-Hans", "zh-Hant", "en", "fr", "it", "ja"];
 
     private static readonly Lazy<GameTextService> LazyInstance =
         new(() => new GameTextService(Global.Absolute(Path.Combine("GameTask", "I18n"))));

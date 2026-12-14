@@ -66,7 +66,7 @@ internal sealed class ClockActions(IActionGame game)
                     }
                 }
 
-                var isTooClose = game.ReadTexts().Any(t => t.Text.Contains("30分钟"));
+                var isTooClose = game.ReadTexts().Any(t => ScreenWords.Find(t.Text, ClockWords.TooClose) is not null);
                 outcome.Images.Add(new GameActionImage(ClockLabel, await game.ObserveAsync(2, guard.Token).ConfigureAwait(false)));
                 await ClickAsync(1500, 1000).ConfigureAwait(false);
                 await ConfirmTimeAsync(isTooClose).ConfigureAwait(false);
@@ -94,14 +94,15 @@ internal sealed class ClockActions(IActionGame game)
             await guard.DelayAsync(TimeSpan.FromMilliseconds(50)).ConfigureAwait(false);
         }
 
-        // 认出时钟页才去拨，菜单布局变了也不会点到别的东西
+        // 认出时钟页才去拨，菜单布局变了也不会点到别的东西。两个时间都在该在的位置就算，不依赖游戏语言
         async Task<IReadOnlyList<ScreenText>?> WaitForClockAsync()
         {
             for (var i = 0; i < 8; i++)
             {
                 await guard.DelayAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false);
                 var texts = game.ReadTexts();
-                if (texts.Any(t => t.Text.Contains("当前时间") || t.Text.Contains("调整到")))
+                if (ReadClock(texts) is { Current: not null, Target: not null }
+                    || texts.Any(t => ScreenWords.Find(t.Text, ClockWords.Titles) is not null))
                 {
                     return texts;
                 }
@@ -141,7 +142,9 @@ internal sealed class ClockActions(IActionGame game)
         int? ReadDial()
         {
             var texts = game.ReadTexts();
-            outcome.Details["day"] = texts.Select(t => t.Text.Trim()).FirstOrDefault(t => t is "今日" or "次日");
+            outcome.Details["day"] = texts.Any(t => ScreenWords.IsButton(t.Text, ClockWords.NextDay)) ? "次日"
+                : texts.Any(t => ScreenWords.IsButton(t.Text, ClockWords.Today)) ? "今日"
+                : null;
             var (current, target) = ReadClock(texts);
             outcome.Details["from"] = Format(current);
             outcome.Details["to"] = Format(target);

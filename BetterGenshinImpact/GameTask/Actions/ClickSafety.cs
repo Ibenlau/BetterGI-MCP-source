@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace BetterGenshinImpact.GameTask.Actions;
 
@@ -8,17 +9,17 @@ namespace BetterGenshinImpact.GameTask.Actions;
 /// </summary>
 internal static class ClickSafety
 {
+    /// <summary>敏感词常见的认错写法。V6 模型实测会把“摧毁”认成繁体，把“刪”认成“制”，把“錬”认成“鍊”，把“ブ”认成“プ”</summary>
+    private static readonly string[] MisreadWords = ["摧毀", "制除", "精鍊", "アクティプ化"];
+
     /// <summary>出现在点击处、标题或确认框里就拒绝的词</summary>
-    private static readonly string[] BlockedWords =
-    [
-        "祈愿", "商城", "充值", "购买", "兑换", "支付", "付款", "赠礼",
-        "原石", "创世结晶", "纠缠之缘", "相遇之缘", "星辉", "星尘",
-        "强化", "突破", "精炼", "分解", "合成", "锻造", "升级", "培养", "命之座", "激活",
-        "树脂", "删除", "丢弃", "摧毁", "注销", "退出登录", "切换账号", "解除绑定", "账号"
-    ];
+    private static readonly string[] BlockedWords = [.. ClickSafetyWords.BlockedCjk, .. MisreadWords, .. ClickSafetyWords.BlockedLatin];
 
     /// <summary>按下去就会生效的按钮，它们自己不说明后果，要看整个界面</summary>
-    private static readonly string[] ConfirmWords = ["确认", "确定", "同意", "继续", "是"];
+    private static readonly string[] ConfirmWords = [.. ClickSafetyWords.ConfirmCjk, .. ClickSafetyWords.ConfirmLatin];
+
+    /// <summary>“拥有的摩拉/需要的摩拉”，例如 13451246/120000</summary>
+    private static readonly Regex MoraCost = new(@"(\d{4,9})/(\d{4,9})$", RegexOptions.Compiled);
 
     /// <summary>点击涉及消耗资源或影响账号的内容时拒绝</summary>
     internal static void EnsureAllowed(IActionGame game, int x, int y)
@@ -44,28 +45,43 @@ internal static class ClickSafety
     /// <returns>命中的词，可以点击时为 null</returns>
     internal static string? FindBlockedWord(IReadOnlyList<ScreenText> texts, int x, int y)
     {
-        // 点在文字上就只看这段文字，否则会被上下相邻的选项牵连
+        // 点在文字上就只看这段文字，否则会被上下相邻的选项牵连。价格、数量说明不了后果，当作空白处
         var near = texts.Where(t => x >= t.Left - 10 && x <= t.Right + 10 && y >= t.Top - 5 && y <= t.Bottom + 5
-                                    && Normalize(t.Text).Length > 1).ToList();
+                                    && t.Text.Count(char.IsLetter) > 1).ToList();
         if (near.Count == 0)
         {
             // 点的是图标或按钮的空白处。图标的名称通常写在图标下方
-            near = texts.Where(t => x >= t.Left - 25 && x <= t.Right + 25 && y >= t.Top - 70 && y <= t.Bottom + 25).ToList();
+            near = texts.Where(t => x >= t.Left - 25 && x <= t.Right + 25 && y >= t.Top - 70 && y <= t.Bottom + 25)
+                .Concat(FindInSameButton(texts, x, y)).ToList();
         }
 
-        var isConfirming = near.Any(t => IsConfirm(Normalize(t.Text)));
+        var isConfirming = near.Any(t => ScreenWords.IsButton(t.Text, ConfirmWords));
         var related = isConfirming
             ? texts
             : near.Concat(texts.Where(t => t.Left < 300 && t.Bottom < 110)).ToList();
-        return related.Select(t => Normalize(t.Text))
-            .SelectMany(text => BlockedWords.Where(text.Contains))
-            .FirstOrDefault();
+        return related.Select(t => ScreenWords.Find(t.Text, BlockedWords)).FirstOrDefault(word => word is not null)
+               ?? (isConfirming && texts.Any(t => IsMoraCost(t.Text)) ? "摩拉" : null);
     }
 
-    /// <summary>按钮左边的圆圈图标可能被认成字母，所以短文字里带“确认”“确定”也算</summary>
-    private static bool IsConfirm(string text) =>
-        ConfirmWords.Contains(text) || (text.Length <= 4 && (text.Contains("确认") || text.Contains("确定")));
+    /// <summary>
+    /// 升级确认框有的语言不写后果，只列出材料和摩拉，所以看数字。
+    /// 血量也是这种写法，但当前值不会超过上限；摩拉不够时按钮本来就点不动
+    /// </summary>
+    private static bool IsMoraCost(string text)
+    {
+        var match = MoraCost.Match(text.Replace(" ", string.Empty).Replace(",", string.Empty));
+        return match.Success && int.Parse(match.Groups[1].Value) > int.Parse(match.Groups[2].Value);
+    }
 
-    /// <summary>识别结果里常混入空格和标点</summary>
-    private static string Normalize(string text) => new(text.Where(char.IsLetterOrDigit).ToArray());
+    /// <summary>
+    /// 祈愿这类按钮很宽，文字只占中间一小块，点在两头时要往旁边找文字。
+    /// 只取离得最近的，免得并排的按钮互相牵连。价格和右下角的 UID 说明不了按钮是什么，不参加比较
+    /// </summary>
+    private static IEnumerable<ScreenText> FindInSameButton(IReadOnlyList<ScreenText> texts, int x, int y)
+    {
+        int Distance(ScreenText t) => x < t.Left ? t.Left - x : x > t.Right ? x - t.Right : 0;
+        var row = texts.Where(t => y >= t.Top - 20 && y <= t.Bottom + 40 && Distance(t) <= 120
+                                   && t.Text.Count(char.IsLetter) > 1 && !t.Text.StartsWith("UID")).ToList();
+        return row.Count == 0 ? [] : row.Where(t => Distance(t) <= row.Min(Distance) + 15);
+    }
 }

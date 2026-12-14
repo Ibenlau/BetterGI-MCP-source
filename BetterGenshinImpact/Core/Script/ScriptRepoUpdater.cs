@@ -520,7 +520,7 @@ public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
     /// <summary>
     /// 根据用户配置中的渠道名称解析仓库URL
     /// </summary>
-    private static string? ResolveRepoUrl(ScriptConfig scriptConfig)
+    internal static string? ResolveRepoUrl(ScriptConfig scriptConfig)
     {
         var channelName = scriptConfig.SelectedChannelName;
 
