@@ -70,8 +70,18 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
                 case ControlOperations.ProjectRun:
                     var runRequest = ControlInput.ReadProjectRun(request.Data);
                     var run = await target.RunProjectAsync(runRequest, cancellationToken).ConfigureAwait(false);
-                    logger.LogInformation("控制口：运行 {Names}，来自进程 {ProcessId}", runRequest.Script ?? string.Join("、", runRequest.Routes!), clientProcessId);
+                    logger.LogInformation("控制口：运行 {Names}，来自进程 {ProcessId}",
+                        runRequest.AiScript ?? runRequest.Script ?? string.Join("、", runRequest.Routes!), clientProcessId);
                     return Ok(run);
+
+                case ControlOperations.AiScriptSave:
+                    var (script, notes) = ControlInput.ReadAiScriptSave(request.Data);
+                    var saved = target.SaveAiScript(script, notes);
+                    logger.LogInformation("控制口：保存 AI 脚本 {Name}，共 {Steps} 步，来自进程 {ProcessId}", saved.Name, saved.Steps, clientProcessId);
+                    return Ok(saved);
+
+                case ControlOperations.AiScriptSnap:
+                    return Ok(target.GetAiScriptSnap(ControlInput.ReadSnapIndex(request.Data)));
 
                 case ControlOperations.InventoryCount:
                     var names = ControlInput.ReadItemNames(request.Data);

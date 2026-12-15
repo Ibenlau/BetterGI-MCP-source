@@ -48,6 +48,12 @@ internal static class ControlOperations
 
     /// <summary>取消任务并正常退出 BetterGI</summary>
     internal const string Shutdown = "shutdown";
+
+    /// <summary>检查并保存一个 AI 脚本，之后用 <see cref="ProjectRun"/> 运行</summary>
+    internal const string AiScriptSave = "aiscript.save";
+
+    /// <summary>取最近一次 AI 脚本运行时截下的一张图</summary>
+    internal const string AiScriptSnap = "aiscript.snap";
 }
 
 /// <summary>
@@ -143,6 +149,52 @@ internal sealed class ControlProjectRunRequest
 
     /// <summary>脚本设置，只能用脚本自己声明过的。没给的用默认值</summary>
     public JObject? Settings { get; init; }
+
+    /// <summary>要运行的 AI 脚本，User\McpScripts 下的文件名，不带扩展名</summary>
+    public string? AiScript { get; init; }
+}
+
+/// <summary>
+/// AI 脚本：模型看过画面后写下的一串动作，存在 User\McpScripts\名称.json。
+/// 保存和运行前都在控制口检查，所以手改过的文件也照样受红线约束
+/// </summary>
+internal sealed record ControlAiScript
+{
+    /// <summary>文件格式</summary>
+    public string Format { get; init; } = ControlInput.AiScriptFormat;
+
+    /// <summary>名称，也是文件名</summary>
+    public string? Name { get; init; }
+
+    /// <summary>做什么用、在哪里用、开始前要站在哪里</summary>
+    public string? Description { get; init; }
+
+    /// <summary>由谁写的。控制口保存的一律是 ai</summary>
+    public string GeneratedBy { get; init; } = "ai";
+
+    /// <summary>保存时间</summary>
+    public DateTimeOffset? SavedAt { get; init; }
+
+    /// <summary>各个步骤</summary>
+    public IReadOnlyList<GameAction>? Steps { get; init; }
+}
+
+/// <summary>
+/// 保存 AI 脚本的结果
+/// </summary>
+/// <param name="Name">名称</param>
+/// <param name="Replaced">是否覆盖了同名的旧脚本</param>
+/// <param name="Steps">顶层步数</param>
+/// <param name="Notes">检查时调整过的地方</param>
+internal sealed record ControlAiScriptSaved(string Name, bool Replaced, int Steps, IReadOnlyList<string>? Notes);
+
+/// <summary>
+/// 取 AI 脚本截图的参数
+/// </summary>
+internal sealed class ControlAiScriptSnapRequest
+{
+    /// <summary>截图编号，从 0 开始</summary>
+    public int Index { get; init; }
 }
 
 /// <summary>
@@ -182,6 +234,27 @@ internal sealed record ControlRun
 
     /// <summary>数背包时认出的账号代号，供客户端分账号记录哪些路线跑过。不是 UID 本身，认不出为 null</summary>
     public string? Account { get; init; }
+
+    /// <summary>AI 脚本：提前停下的原因，见 ActionStopReasons</summary>
+    public string? StopReason { get; init; }
+
+    /// <summary>AI 脚本：正在做的一步</summary>
+    public string? CurrentStep { get; init; }
+
+    /// <summary>AI 脚本：做过的每一步的结果</summary>
+    public IReadOnlyList<Dictionary<string, object?>>? Steps { get; init; }
+
+    /// <summary>AI 脚本：步数太多、没有记下结果的步数</summary>
+    public int? UnrecordedSteps { get; init; }
+
+    /// <summary>AI 脚本：截图的说明，按编号排列，用 aiscript.snap 取图</summary>
+    public IReadOnlyList<string>? Snaps { get; init; }
+
+    /// <summary>AI 脚本：运行了多少秒</summary>
+    public double? Seconds { get; init; }
+
+    /// <summary>AI 脚本：读文件时检查出的调整</summary>
+    public IReadOnlyList<string>? Notes { get; init; }
 }
 
 /// <summary>

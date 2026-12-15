@@ -35,6 +35,12 @@ internal interface IControlTarget
     /// <summary>打开背包数物品，启动后立即返回</summary>
     Task<ControlRun> CountItemsAsync(IReadOnlyList<string> names, CancellationToken cancellationToken);
 
+    /// <summary>保存 AI 脚本，内容已经过检查</summary>
+    ControlAiScriptSaved SaveAiScript(ControlAiScript script, IReadOnlyList<string> notes);
+
+    /// <summary>取最近一次 AI 脚本运行时截下的图。没有时抛出 <see cref="ControlException"/></summary>
+    ControlFrame GetAiScriptSnap(int index);
+
     /// <summary>下载并订阅采集路线，启动后立即返回</summary>
     ControlSubscription SubscribeRoutes();
 

@@ -162,6 +162,9 @@ public sealed class ControlPipeTests : IAsyncDisposable
     [InlineData("project.run", """{"routes":[]}""", "invalid_request")]
     [InlineData("project.run", """{"routes":["a.json"],"script":"b"}""", "invalid_request")]
     [InlineData("project.run", """{"script":"b","settings":[1]}""", "invalid_request")]
+    [InlineData("project.run", """{"script":"b","aiScript":"c"}""", "invalid_request")]
+    [InlineData("aiscript.save", """{"name":"a","steps":[{"kind":"teleport","to":"statue"}]}""", "invalid_request")]
+    [InlineData("aiscript.snap", """{"index":-1}""", "invalid_request")]
     [InlineData("inventory.count", """{"names":[]}""", "invalid_request")]
     [InlineData("group.run", null, "invalid_request")]
     [InlineData("group.run", """{"name":" "}""", "invalid_request")]
@@ -259,6 +262,8 @@ public sealed class ControlPipeTests : IAsyncDisposable
     [InlineData("""{"kind":"teleport","to":" "}""")]
     [InlineData("""{"kind":"sequence","steps":[null]}""")]
     [InlineData("""{"kind":"sequence","steps":[{"kind":"attack"},{"kind":"click_ui","x":1,"y":1}]}""")]
+    [InlineData("""{"kind":"hold","key":"forward","seconds":1}""")]
+    [InlineData("""{"kind":"sequence","steps":[{"kind":"hold","key":"forward","seconds":1}]}""")]
     public async Task Act_ShouldRejectWhatIsNotAllowed(string data)
     {
         await using var client = await ConnectAsync();

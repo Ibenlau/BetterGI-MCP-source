@@ -30,8 +30,13 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
     private long _lastId;
     private volatile ControlRun? _current;
 
-    /// <summary>正在运行的，或最近一次运行的结果</summary>
-    internal ControlRun? Current => _current;
+    /// <summary>最近一次 AI 脚本的进度，用来在运行中给出每一步的结果、取截图</summary>
+    private volatile AiScriptProgress? _aiProgress;
+
+    /// <summary>正在运行的，或最近一次运行的结果。AI 脚本运行中时带上已做完的步骤</summary>
+    internal ControlRun? Current => _current is { Running: true, Kind: AiScriptKind } run && _aiProgress is { } progress
+        ? WithProgress(run, progress)
+        : _current;
 
     /// <summary>是否正在运行。等待游戏进入主界面时还没有占用任务锁，也算在内</summary>
     internal bool IsRunning => _current is { Running: true };
@@ -91,6 +96,45 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
             Account = task.Account,
             Problem = task.Items is null && !run.Cancelled ? task.Problem ?? "没有执行，原因见 BetterGI 日志" : null
         });
+    }
+
+    /// <summary>运行结果里 AI 脚本的类别</summary>
+    internal const string AiScriptKind = "ai_script";
+
+    /// <summary>
+    /// 运行一个 AI 脚本。调用方已持有任务锁，<paramref name="work"/> 结束前要放开
+    /// </summary>
+    /// <param name="name">脚本名称</param>
+    /// <param name="notes">读文件时检查出的调整</param>
+    /// <param name="work">执行脚本，把结果写进给它的进度</param>
+    internal ControlRun RunAiScript(string name, IReadOnlyList<string> notes, Func<AiScriptProgress, Task> work)
+    {
+        var progress = new AiScriptProgress();
+        _aiProgress = progress;
+        return Start(AiScriptKind, Task.Run(() => work(progress)), run => WithProgress(run, progress) with
+        {
+            Results = [new ControlRunResult(name, progress.Completed ? "succeeded" : "failed")],
+            // 任务的手动取消标记可能是以前留下的，以脚本自己的停止原因为准
+            Cancelled = progress.StopReason is ActionStopReasons.Released or ActionStopReasons.UserStop,
+            Notes = notes.Count > 0 ? notes : null
+        }) with { Notes = notes.Count > 0 ? notes : null };
+    }
+
+    /// <summary>最近一次 AI 脚本运行时截下的图，没有时为 null</summary>
+    internal GameActionImage? GetAiScriptSnap(int index) => _aiProgress?.GetSnap(index);
+
+    private static ControlRun WithProgress(ControlRun run, AiScriptProgress progress)
+    {
+        var (steps, unrecorded) = progress.GetSteps();
+        return run with
+        {
+            StopReason = progress.StopReason,
+            CurrentStep = progress.Current,
+            Steps = steps,
+            UnrecordedSteps = unrecorded > 0 ? unrecorded : null,
+            Snaps = progress.GetSnapLabels(),
+            Seconds = run.Running ? null : progress.Seconds
+        };
     }
 
     private ControlRun RunProjects(IScriptService service, string kind, IReadOnlyList<ScriptGroupProject> projects, IReadOnlyList<string> names)

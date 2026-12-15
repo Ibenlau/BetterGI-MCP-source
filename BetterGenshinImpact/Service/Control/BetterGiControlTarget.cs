@@ -27,7 +27,7 @@ namespace BetterGenshinImpact.Service.Control;
 /// <summary>
 /// 把控制口操作接到 BetterGI 现有功能上，效果与用户在界面上操作一致
 /// </summary>
-internal sealed class BetterGiControlTarget(IServiceProvider serviceProvider, ILogger logger) : IControlTarget
+internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProvider, ILogger logger) : IControlTarget
 {
     private static readonly TimeSpan UiTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
@@ -119,6 +119,8 @@ internal sealed class BetterGiControlTarget(IServiceProvider serviceProvider, IL
         {
             throw new ControlException("no_task", "现在没有脚本在运行，可以直接操控角色，不用暂停。");
         }
+
+        EnsureNotAiScript();
 
         // 从现在起急停键有效
         _permission.MarkUsed();
@@ -212,6 +214,11 @@ internal sealed class BetterGiControlTarget(IServiceProvider serviceProvider, IL
 
     public Task<ControlRun> RunProjectAsync(ControlProjectRunRequest request, CancellationToken cancellationToken)
     {
+        if (request.AiScript is { } aiScript)
+        {
+            return RunAiScriptAsync(aiScript, cancellationToken);
+        }
+
         return StartRunAsync(() =>
         {
             var service = serviceProvider.GetRequiredService<IScriptService>();
@@ -454,7 +461,8 @@ internal sealed class BetterGiControlTarget(IServiceProvider serviceProvider, IL
         // 与托盘菜单“退出”的限制一致
         return InvokeOnUiAsync(() =>
         {
-            if (serviceProvider.GetRequiredService<ChildSessionService>().HasActiveChildSession())
+            // 只看这份 BetterGI 自己开的分身，别的程序或另一份 BetterGI 的分身不挡退出
+            if (serviceProvider.GetRequiredService<ChildSessionService>().HasActiveOwnedChildSession())
             {
                 throw new ControlException("child_session_active", "桌面分身仍在运行，请先关闭桌面分身。");
             }

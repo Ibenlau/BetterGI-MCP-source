@@ -84,6 +84,30 @@ internal static class GameActionKinds
     {
         Look, LookAt, Move, Jump, Drop, Interact, SwitchCharacter, Cast, Attack, UseSpecial, Wait
     };
+
+    /// <summary>在后台按住一个键，接着做后面的步骤，到时间自动抬起。只能用在 AI 脚本里</summary>
+    internal const string Hold = "hold";
+
+    /// <summary>抬起后台按住的键。只能用在 AI 脚本里</summary>
+    internal const string Release = "release";
+
+    /// <summary>等画面符合条件，带超时。只能用在 AI 脚本里</summary>
+    internal const string WaitFor = "wait_for";
+
+    /// <summary>把几步重复做几次，可以提前在条件满足时结束。只能用在 AI 脚本里</summary>
+    internal const string Repeat = "repeat";
+
+    /// <summary>截一张图留到结果里。只能用在 AI 脚本里</summary>
+    internal const string Snap = "snap";
+
+    /// <summary>
+    /// 可以放进 AI 脚本的动作。比 <see cref="Steps"/> 多了点击界面：脚本是看过画面后写的，每次点击仍现场检查。
+    /// 不含要转一圈截图、调时间、战斗、传送这类自带流程的动作
+    /// </summary>
+    internal static readonly IReadOnlySet<string> ScriptSteps = new HashSet<string>(Steps)
+    {
+        ClickUi, Scroll, Open, Back, ElementalSight, AimShot, Hold, Release, WaitFor, Repeat, Snap
+    };
 }
 
 /// <summary>
@@ -159,6 +183,24 @@ internal sealed record GameAction
 
     /// <summary>决定这个动作时看的是哪一帧。画面已经换了界面时附警告</summary>
     public long? FrameId { get; init; }
+
+    /// <summary>AI 脚本里：从脚本开始算，第几秒开始这一步。不给时紧接着上一步</summary>
+    public double? At { get; init; }
+
+    /// <summary>后台按住、抬起的键，见 <see cref="AiScriptPlayer.HoldKeys"/>。抬起时不给表示全部抬起</summary>
+    public string? Key { get; init; }
+
+    /// <summary>等待或提前结束重复的条件</summary>
+    public AiScriptCondition? Until { get; init; }
+
+    /// <summary>重复的次数</summary>
+    public int? Times { get; init; }
+
+    /// <summary>等不到时怎么办：stop 停下整个脚本（默认），continue 接着做下一步</summary>
+    public string? OnTimeout { get; init; }
+
+    /// <summary>截图的说明，写在结果里</summary>
+    public string? Label { get; init; }
 
     /// <summary>控制口调整过参数时的说明，随结果告诉客户端</summary>
     [JsonIgnore]
@@ -248,6 +290,27 @@ internal static class ActionStopReasons
 
     /// <summary>动作中途没能继续，原因写在 problem 里</summary>
     internal const string Failed = "failed";
+
+    /// <summary>AI 脚本等画面时超时</summary>
+    internal const string WaitTimeout = "wait_timeout";
+}
+
+/// <summary>
+/// AI 脚本里等待的条件。给了的几项要同时满足
+/// </summary>
+internal sealed record AiScriptCondition
+{
+    /// <summary>界面，见 <see cref="FrameScenes"/></summary>
+    public string? Scene { get; init; }
+
+    /// <summary>交互提示里含有这些字。空字符串表示出现任意交互提示</summary>
+    public string? Prompt { get; init; }
+
+    /// <summary>画面上出现含有这些字的文字</summary>
+    public string? Text { get; init; }
+
+    /// <summary>只在这个区域里找文字，[左, 上, 右, 下]，0–1000</summary>
+    public int[]? Region { get; init; }
 }
 
 /// <summary>

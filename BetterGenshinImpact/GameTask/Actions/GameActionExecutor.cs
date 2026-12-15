@@ -103,6 +103,30 @@ internal sealed class GameActionExecutor
         return outcome;
     }
 
+    /// <summary>
+    /// 执行一个 AI 脚本，步骤已在控制口检查过。结果写进 <paramref name="progress"/>，执行期间可以随时读取
+    /// </summary>
+    /// <param name="steps">步骤</param>
+    /// <param name="progress">进度和结果</param>
+    /// <param name="maxDuration">最长运行时间，不给时为 <see cref="AiScriptPlayer.MaxDuration"/>。只有测试会给</param>
+    internal async Task RunScriptAsync(IReadOnlyList<GameAction> steps, AiScriptProgress progress, TimeSpan? maxDuration = null)
+    {
+        using var guard = new ActionGuard(_game, maxDuration ?? AiScriptPlayer.MaxDuration, CancellationToken.None);
+        Volatile.Write(ref _guard, guard);
+        try
+        {
+            await new AiScriptPlayer(_game, guard, PerformAsync, progress).RunAsync(steps).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (guard.StopReason is not null)
+        {
+            progress.StopReason = guard.StopReason;
+        }
+        finally
+        {
+            Volatile.Write(ref _guard, null);
+        }
+    }
+
     /// <summary>附上警告后执行。界面识别可能出错，所以除了消耗资源的点击，其余只提醒不阻拦</summary>
     private Task PerformAsync(GameAction action, FrameState before, ActionGuard guard, GameActionOutcome outcome)
     {

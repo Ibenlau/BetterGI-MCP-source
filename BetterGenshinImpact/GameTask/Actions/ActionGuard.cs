@@ -72,6 +72,24 @@ internal sealed class ActionGuard : IDisposable
         }
     }
 
+    /// <summary>
+    /// 在后台按住，到时间由看护线程抬起，误差在一个检查间隔内。调用方不必等，也可以提前 <see cref="Release"/>。
+    /// 同一个键再按一次会重新计时
+    /// </summary>
+    internal void HoldFor(User32.VK key, TimeSpan duration)
+    {
+        lock (_lock)
+        {
+            ThrowIfStopped();
+            var isHeld = _held.ContainsKey(key);
+            _held[key] = _clock.Elapsed + duration;
+            if (!isHeld)
+            {
+                _game.KeyDown(key);
+            }
+        }
+    }
+
     /// <summary>抬起。已经被抬起时不做任何事</summary>
     internal void Release(User32.VK key)
     {

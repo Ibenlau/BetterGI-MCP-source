@@ -79,6 +79,16 @@ internal sealed class FakeControlTarget : IControlTarget
         return Task.FromResult(new ControlRun { Id = 1, Kind = "inventory", Running = true });
     }
 
+    public ControlAiScript? SavedScript { get; private set; }
+
+    public ControlAiScriptSaved SaveAiScript(ControlAiScript script, IReadOnlyList<string> notes)
+    {
+        SavedScript = script;
+        return new ControlAiScriptSaved(script.Name!, false, script.Steps!.Count, notes.Count > 0 ? notes : null);
+    }
+
+    public ControlFrame GetAiScriptSnap(int index) => Frame ?? throw new ControlException("snap_not_found", "没有这张截图。");
+
     public ControlSubscription SubscribeRoutes() => new() { Id = 1, Running = true };
 
     public async Task<ControlFrame> GetFrameAsync(ControlFrameRequest request, CancellationToken cancellationToken)

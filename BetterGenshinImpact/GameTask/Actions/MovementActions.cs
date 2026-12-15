@@ -72,7 +72,8 @@ internal sealed class MovementActions(IActionGame game)
         }
         finally
         {
-            foreach (var key in guard.HeldKeys)
+            // 只抬起自己按的键：AI 脚本里可能还有别的键在后台按住
+            foreach (var key in keys.Select(x => (User32.VK?)x).Concat([sprintKey, jumpKey]).OfType<User32.VK>())
             {
                 guard.Release(key);
             }

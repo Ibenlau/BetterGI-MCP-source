@@ -1,0 +1,173 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.Observation;
+using Newtonsoft.Json.Linq;
+
+namespace BetterGenshinImpact.Service.Control;
+
+/// <summary>
+/// AI 脚本的检查。保存和运行前各查一次：文件可能被手改过
+/// </summary>
+internal static partial class ControlInput
+{
+    /// <summary>AI 脚本文件的格式标记</summary>
+    internal const string AiScriptFormat = "bettergi-ai-script/1";
+
+    /// <summary>顶层最多几步</summary>
+    private const int MaxScriptSteps = 100;
+
+    /// <summary>重复里最多几步</summary>
+    private const int MaxRepeatSteps = 20;
+
+    private const int MaxNameLength = 40;
+
+    private const int MaxDescriptionLength = 500;
+
+    private static readonly IReadOnlySet<string> Scenes = new HashSet<string>
+    {
+        FrameScenes.World, FrameScenes.Domain, FrameScenes.Dialog, FrameScenes.Map, FrameScenes.Menu,
+        FrameScenes.Defeated, FrameScenes.Loading, FrameScenes.Unknown
+    };
+
+    private static readonly IReadOnlySet<string> DeviceNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
+
+    internal static (ControlAiScript Script, IReadOnlyList<string> Notes) ReadAiScriptSave(JToken? data) => CheckAiScript(Parse<ControlAiScript>(data));
+
+    internal static int ReadSnapIndex(JToken? data)
+    {
+        var index = Parse<ControlAiScriptSnapRequest>(data).Index;
+        Require(index >= 0, "index 应为 0 或正整数。");
+        return index;
+    }
+
+    /// <summary>核对 AI 脚本的名称，它也是文件名</summary>
+    internal static string CheckAiScriptName(string? name)
+    {
+        var trimmed = name?.Trim() ?? string.Empty;
+        Require(trimmed.Length is > 0 and <= MaxNameLength, $"脚本名称要有 1 到 {MaxNameLength} 个字。");
+        Require(trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !trimmed.EndsWith('.') && !trimmed.StartsWith('.')
+                && !DeviceNames.Contains(trimmed),
+            "脚本名称会用作文件名，不能含 \\ / : * ? \" < > | 这些符号，不能以点开头或结尾。");
+        return trimmed;
+    }
+
+    /// <summary>检查整个 AI 脚本，返回可以直接执行的内容和调整说明</summary>
+    internal static (ControlAiScript Script, IReadOnlyList<string> Notes) CheckAiScript(ControlAiScript script)
+    {
+        Require(script.Format == AiScriptFormat, $"不认识的脚本格式：{script.Format}。");
+        var notes = new List<string>();
+        var description = script.Description?.Trim();
+        if (description is { Length: > MaxDescriptionLength })
+        {
+            notes.Add($"说明超过 {MaxDescriptionLength} 字，后面的没有保存。");
+            description = description[..MaxDescriptionLength];
+        }
+
+        var steps = CheckScriptSteps(script.Steps, string.Empty, false, notes);
+        return (script with { Name = CheckAiScriptName(script.Name), Description = description, GeneratedBy = "ai", Steps = steps }, notes);
+    }
+
+    private static List<GameAction> CheckScriptSteps(IReadOnlyList<GameAction>? steps, string prefix, bool inRepeat, List<string> notes)
+    {
+        var max = inRepeat ? MaxRepeatSteps : MaxScriptSteps;
+        Require(steps is { Count: > 0 }, $"{Where(prefix)}steps 至少要有 1 步。");
+        Require(steps!.Count <= max, $"{Where(prefix)}最多 {max} 步，现在有 {steps.Count} 步。重复的段落请用 repeat。");
+        var result = new List<GameAction>();
+        double? lastAt = null;
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var id = $"{prefix}{i + 1}";
+            var step = steps[i];
+            Require(step is not null && GameActionKinds.ScriptSteps.Contains(step.Kind),
+                $"第 {id} 步：只能是 {string.Join("、", GameActionKinds.ScriptSteps)}。");
+            var stepNotes = new List<string>();
+            var checkedStep = CheckScriptStep(step!, id, inRepeat, stepNotes);
+            if (step!.At is { } at)
+            {
+                Require(!inRepeat, $"第 {id} 步：repeat 里的步骤不能写 at，每一轮的时刻不同。");
+                checkedStep = checkedStep with { At = Clamp("at", at, 0, AiScriptPlayer.MaxDuration.TotalSeconds, stepNotes) };
+                if (checkedStep.At < lastAt)
+                {
+                    stepNotes.Add($"at 比前面的步骤早，会在前一步做完后立即开始。");
+                }
+
+                lastAt = checkedStep.At;
+            }
+
+            notes.AddRange(stepNotes.Concat(checkedStep.Notes).Select(x => $"第 {id} 步：{x}"));
+            result.Add(checkedStep with { Notes = [] });
+        }
+
+        return result;
+    }
+
+    private static GameAction CheckScriptStep(GameAction step, string id, bool inRepeat, List<string> notes)
+    {
+        switch (step.Kind)
+        {
+            case GameActionKinds.Hold:
+                Require(step.Key is not null && AiScriptPlayer.HoldKeys.ContainsKey(step.Key),
+                    $"第 {id} 步：key 只能是 {string.Join("、", AiScriptPlayer.HoldKeys.Keys)}。");
+                Require(step.Seconds is not null, $"第 {id} 步：hold 要给 seconds，按住多久后自动抬起。");
+                return step with { Seconds = Clamp("seconds", step.Seconds, 0.1, 60, notes) };
+
+            case GameActionKinds.Release:
+                Require(step.Key is null || AiScriptPlayer.HoldKeys.ContainsKey(step.Key),
+                    $"第 {id} 步：key 只能是 {string.Join("、", AiScriptPlayer.HoldKeys.Keys)}，不给表示全部抬起。");
+                return step;
+
+            case GameActionKinds.WaitFor:
+                Require(step.Until is not null, $"第 {id} 步：wait_for 要给 until。");
+                Require(step.OnTimeout is null or "stop" or "continue", $"第 {id} 步：onTimeout 只能是 stop 或 continue。");
+                return step with { Until = CheckCondition(step.Until!, id), Seconds = Clamp("seconds", step.Seconds ?? 10, 0.5, 60, notes) };
+
+            case GameActionKinds.Repeat:
+                Require(!inRepeat, $"第 {id} 步：repeat 里不能再套 repeat。");
+                Require(step.Times is not null, $"第 {id} 步：repeat 要给 times，最多重复几次。");
+                return step with
+                {
+                    Times = Clamp("times", step.Times, 1, 100, notes),
+                    Until = step.Until is { } until ? CheckCondition(until, id) : null,
+                    Steps = CheckScriptSteps(step.Steps, $"{id}.", true, notes)
+                };
+
+            case GameActionKinds.Snap:
+                if (step.Label is { Length: > 40 } label)
+                {
+                    notes.Add("label 超过 40 字，已截短。");
+                    return step with { Label = label[..40] };
+                }
+
+                return step;
+
+            case GameActionKinds.Wait:
+                // 脚本里可以等得比单个动作久，例如等过场
+                return step with { Seconds = Clamp("seconds", step.Seconds ?? 1, 0.05, 60, notes) };
+
+            default:
+                return Check(step);
+        }
+    }
+
+    private static AiScriptCondition CheckCondition(AiScriptCondition condition, string id)
+    {
+        Require(condition.Scene is not null || condition.Prompt is not null || !string.IsNullOrEmpty(condition.Text),
+            $"第 {id} 步：until 至少要给 scene、prompt、text 中的一个。");
+        Require(condition.Scene is null || Scenes.Contains(condition.Scene), $"第 {id} 步：scene 只能是 {string.Join("、", Scenes)}。");
+        Require(condition.Text is not { Length: > 30 } && condition.Prompt is not { Length: > 30 }, $"第 {id} 步：要找的文字不超过 30 字。");
+        Require(condition.Region is null || (condition.Region.Length == 4
+                                             && new FrameArea(condition.Region[0], condition.Region[1], condition.Region[2], condition.Region[3]).IsValid),
+            $"第 {id} 步：region 应为 [左, 上, 右, 下]，范围 0–{FrameArea.Max}，边长不小于 {FrameArea.MinSpan}。");
+        Require(condition.Region is null || condition.Text is not null, $"第 {id} 步：region 是找文字的范围，要和 text 一起给。");
+        return condition;
+    }
+
+    private static string Where(string prefix) => prefix.Length == 0 ? string.Empty : $"第 {prefix.TrimEnd('.')} 步的 repeat：";
+}

@@ -13,7 +13,7 @@ namespace BetterGenshinImpact.Service.Control;
 /// 控制口的参数只在这里检查一次，后面的代码直接使用。
 /// 数值越界时截到允许的范围并附说明；缺少参数、名称不在白名单里、坐标越界时拒绝，因为猜不出本意
 /// </summary>
-internal static class ControlInput
+internal static partial class ControlInput
 {
     /// <summary>一次最多连着做几步</summary>
     private const int MaxSteps = 12;
@@ -81,7 +81,8 @@ internal static class ControlInput
     internal static ControlProjectRunRequest ReadProjectRun(JToken? data)
     {
         var request = Parse<ControlProjectRunRequest>(data);
-        Require(request.Routes is { Length: > 0 } ^ request.Script is not null, "routes 和 script 要给一个，也只能给一个。");
+        var given = (request.Routes is { Length: > 0 } ? 1 : 0) + (request.Script is not null ? 1 : 0) + (request.AiScript is not null ? 1 : 0);
+        Require(given == 1, "routes、script、aiScript 要给一个，也只能给一个。");
         return request;
     }
 
@@ -94,7 +95,7 @@ internal static class ControlInput
 
     private static T Parse<T>(JToken? data) where T : new() => data is null ? new T() : data.ToObject<T>(InstanceIpcProtocol.Serializer) ?? new T();
 
-    private static GameAction Check(GameAction action)
+    internal static GameAction Check(GameAction action)
     {
         var notes = new List<string>();
         switch (action.Kind)

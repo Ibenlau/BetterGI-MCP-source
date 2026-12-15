@@ -31,6 +31,9 @@ public sealed class ForkUpdateSourceTests
     [InlineData("0.68.0", "0.68.0+mcp.20261213", true)]
     [InlineData("0.68.0+mcp.20261231", "0.68.0+mcp.20270101", true)]
     [InlineData("0.68.0+mcp.20270101", "0.69.0+mcp.20270101", true)]
+    // 同一天发第二版时加 .2
+    [InlineData("0.68.0+mcp.20261215", "0.68.0+mcp.20261215.2", true)]
+    [InlineData("0.68.0+mcp.20261215.2", "0.68.0+mcp.20261216", true)]
     [InlineData("0.68.0+mcp.20261213", "0.68.0+mcp.20261213", false)]
     [InlineData("0.68.0+mcp.20261213", "0.68.0+mcp.20261212", false)]
     public void ForkVersion_ShouldCompareByDate(string current, string latest, bool expected)
