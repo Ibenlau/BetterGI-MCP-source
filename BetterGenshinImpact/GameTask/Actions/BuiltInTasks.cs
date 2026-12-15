@@ -10,6 +10,7 @@ using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
+using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.Actions;
 
@@ -27,6 +28,11 @@ internal static class BuiltInTasks
 {
     /// <summary>回血最多等这么久，避免动作超时</summary>
     private const double MaxHealSeconds = 5;
+
+    /// <summary>读地图位置最多试几次</summary>
+    private const int MapReadAttempts = 8;
+
+    private static readonly TimeSpan MapReadInterval = TimeSpan.FromMilliseconds(250);
 
     /// <summary>自动战斗，打完或到时间就停。不拾取掉落物</summary>
     internal static Task FightAsync(TimeSpan duration, CancellationToken cancellationToken)
@@ -68,7 +74,7 @@ internal static class BuiltInTasks
             var task = new TpTask(cancellationToken);
             // 地图打开时正中就是角色的位置
             await task.CheckInBigMapUi();
-            var center = task.GetBigMapCenterPoint(mapName);
+            var center = await ReadMapCenterAsync(task, mapName, cancellationToken);
             target = TeleportTargets.GetNearest(points, center.X, center.Y);
             await task.Tp(target.X, target.Y, mapName);
             if (to == TeleportTargets.Statue)
@@ -78,6 +84,22 @@ internal static class BuiltInTasks
             }
         }, cancellationToken).ConfigureAwait(false);
         return new TeleportResult(TeleportTargets.Describe(target!), points.Count - 1);
+    }
+
+    /// <summary>地图淡入时刚认出来，下一帧又可能认不出，所以多试几次</summary>
+    private static async Task<Point2f> ReadMapCenterAsync(TpTask task, string mapName, CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return task.GetBigMapCenterPoint(mapName);
+            }
+            catch (Exception exception) when (attempt < MapReadAttempts && exception is not OperationCanceledException)
+            {
+                await Task.Delay(MapReadInterval, cancellationToken);
+            }
+        }
     }
 
     /// <summary>

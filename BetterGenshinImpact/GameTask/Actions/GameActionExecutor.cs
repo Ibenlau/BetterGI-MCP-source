@@ -118,6 +118,13 @@ internal sealed class GameActionExecutor
             ClickSafety.EnsureAllowed(_game, x, y);
         }
 
+        if (action.Kind is GameActionKinds.Interact or GameActionKinds.Cast or GameActionKinds.UseSpecial or GameActionKinds.Jump
+                or GameActionKinds.Drop or GameActionKinds.AimShot
+            && !before.Scene.IsPlaying() && before.Scene != FrameScenes.Dialog)
+        {
+            ClickSafety.EnsureKeyAllowed(_game);
+        }
+
         return action.Kind switch
         {
             GameActionKinds.Look => _camera.LookAsync(action.TurnDeg, action.YawDeg, action.PitchDeg, guard, outcome),

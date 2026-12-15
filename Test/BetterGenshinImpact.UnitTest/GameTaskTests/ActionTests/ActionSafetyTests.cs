@@ -30,6 +30,31 @@ public sealed class ActionSafetyTests
         Assert.Empty(game.Pressed);
     }
 
+    /// <summary>菜单里的“强化”“突破”等按钮绑着 F 等键，按键也不能绕过拦截；大世界和对话照常</summary>
+    [Theory]
+    [InlineData("interact", "menu", "强化", true)]
+    [InlineData("use_special", "menu", "上限突破", true)]
+    [InlineData("cast", "unknown", "祈愿1次", true)]
+    [InlineData("interact", "menu", "天赋演示", false)]
+    [InlineData("interact", "dialog", "合成", false)]
+    [InlineData("interact", "world", "合成", false)]
+    public async Task Key_ShouldNotTriggerSpendingButton(string kind, string scene, string button, bool isBlocked)
+    {
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene) };
+        game.Texts.Add(new ScreenText(button, 884, 922, 909, 944));
+        var running = Run(game, new GameAction { Kind = kind, Target = "scene", Skill = "skill" });
+        if (isBlocked)
+        {
+            Assert.Equal("needs_user", (await Assert.ThrowsAsync<GameActionRejectedException>(() => running)).Code);
+        }
+        else
+        {
+            await running;
+        }
+
+        Assert.Equal(isBlocked, game.Pressed.Count == 0);
+    }
+
     [Theory]
     [InlineData("click_ui")]
     [InlineData("scroll")]
@@ -128,6 +153,18 @@ public sealed class ActionSafetyTests
 
         // 派蒙菜单的图标，名称在下方
         Assert.Equal("祈愿", ClickSafety.FindBlockedWord([new ScreenText("祈愿", 172, 803, 193, 826)], 182, 770));
+
+        // 格子的四个角都算图标，上一排的格子不受牵连
+        List<ScreenText> shop = [new("商城", 92, 411, 112, 432), new("千星商城", 82, 541, 122, 563)];
+        Assert.Equal("商城", ClickSafety.FindBlockedWord(shop, 66, 328));
+        Assert.Equal("商城", ClickSafety.FindBlockedWord(shop, 138, 328));
+        Assert.Null(ClickSafety.FindBlockedWord([new ScreenText("祈愿", 172, 803, 193, 826)], 182, 700));
+
+        // 名称折成两行时点在哪一行都算整个名称（法语千星商城，真机识字结果）；识字常把“Vœux”读成“Væux”
+        List<ScreenText> french = [new("Boutique", 74, 526, 126, 558), new("milliastrale", 71, 550, 129, 572), new("Væux", 165, 803, 199, 824)];
+        Assert.Equal("boutique", ClickSafety.FindBlockedWord(french, 135, 570));
+        Assert.Equal("boutique", ClickSafety.FindBlockedWord(french, 100, 561));
+        Assert.Equal("voeux", ClickSafety.FindBlockedWord(french, 218, 832));
     }
 
     [Theory]

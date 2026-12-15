@@ -25,7 +25,8 @@ internal static class ScreenWords
     internal static string ToLatin(string text)
     {
         var builder = new StringBuilder(text.Length);
-        foreach (var c in text.ToLowerInvariant().Replace("œ", "oe").Normalize(NormalizationForm.FormKD))
+        // 识字常把“œ”读成“æ”，游戏的法语界面本来不用“æ”
+        foreach (var c in text.ToLowerInvariant().Replace("œ", "oe").Replace("æ", "oe").Normalize(NormalizationForm.FormKD))
         {
             if (char.IsLetterOrDigit(c))
             {
