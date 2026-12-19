@@ -54,6 +54,51 @@ public sealed class CameraActionsTests
         Assert.Null(outcome.Details["yawAfter"]);
     }
 
+    /// <summary>刚传送完时游戏先不接受镜头输入，要等一下再转，不能当成转完了</summary>
+    [Fact]
+    public async Task Look_ShouldRetryWhenGameIgnoresCamera()
+    {
+        var game = new FakeActionGame { Yaw = 271 };
+        game.AcceptsCamera = () => game.CameraMoves > 8;
+        var outcome = await Run(game, new GameAction { Kind = "look", YawDeg = 80 });
+
+        Assert.InRange(Math.Abs(CameraActions.Normalize(80 - game.Yaw)), 0, 3);
+        Assert.NotNull(outcome.Details["yawAfter"]);
+        Assert.False(outcome.Details.ContainsKey("warnings"));
+
+        // 一直不接受时，照实说没转到位
+        game.AcceptsCamera = () => false;
+        outcome = await Run(game, new GameAction { Kind = "look", TurnDeg = 90 });
+        Assert.InRange((double)outcome.Details["yawErrorDeg"]!, 85, 95);
+        Assert.True(outcome.Details.ContainsKey("warnings"));
+    }
+
+    /// <summary>快转到位时的小幅微调没有反应，不代表朝向是假的，要接着转到位</summary>
+    [Fact]
+    public async Task Look_ShouldKeepTrustingYawAfterItMoved()
+    {
+        var ignored = 0;
+        var game = new FakeActionGame { Yaw = 0, ActualCountsPerDegree = 6 };
+        game.AcceptsCamera = () => Math.Abs(90 - game.Yaw) is > 8 or < 3 || ignored++ > 1;
+        var outcome = await Run(game, new GameAction { Kind = "look", YawDeg = 90 });
+
+        Assert.True(ignored > 0);
+        Assert.InRange(Math.Abs(90 - game.Yaw), 0, 3);
+        Assert.NotNull(outcome.Details["yawAfter"]);
+    }
+
+    /// <summary>没有小地图时读出的假朝向不变，画面却在转，只转一次，不能一直加量</summary>
+    [Fact]
+    public async Task Look_ShouldNotTurnAgainWhenYawIsFake()
+    {
+        var game = new FakeActionGame { FakeYaw = 10 };
+        game.ThumbnailSource = () => Enumerable.Repeat((byte)(game.CameraMoves * 20), 64 * 36).ToArray();
+        var outcome = await Run(game, new GameAction { Kind = "look", TurnDeg = 60 });
+
+        Assert.InRange(game.Yaw, 55, 65);
+        Assert.Null(outcome.Details["yawAfter"]);
+    }
+
     [Fact]
     public void ToAngles_ShouldBeZeroAtCenterAndPositiveToRightAndUp()
     {

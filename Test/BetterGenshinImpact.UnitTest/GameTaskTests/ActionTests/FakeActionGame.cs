@@ -27,6 +27,12 @@ internal sealed class FakeActionGame : IActionGame
 
     public bool IsYawReadable { get; set; } = true;
 
+    /// <summary>没有小地图的画面里读出的假朝向，固定不变</summary>
+    public double? FakeYaw { get; init; }
+
+    /// <summary>游戏这时接不接受镜头输入</summary>
+    public Func<bool> AcceptsCamera { get; set; } = () => true;
+
     public double PitchCounts { get; private set; }
 
     public int CameraMoves { get; private set; }
@@ -44,6 +50,9 @@ internal sealed class FakeActionGame : IActionGame
 
     /// <summary>要画面随时间变化时用它代替 <see cref="Thumbnail"/></summary>
     public Func<byte[]>? ThumbnailSource { get; set; }
+
+    /// <summary>细一些的灰度图，点击后看有没有小变化</summary>
+    public Func<byte[]> DetailSource { get; set; } = () => new byte[ActionTools.DetailWidth * ActionTools.DetailHeight];
 
     public Func<FrameState> State { get; set; } = () => World();
 
@@ -130,6 +139,11 @@ internal sealed class FakeActionGame : IActionGame
     public void MoveCamera(int dx, int dy)
     {
         CameraMoves++;
+        if (!AcceptsCamera())
+        {
+            return;
+        }
+
         Yaw = ((Yaw + dx / ActualCountsPerDegree) % 360 + 360) % 360;
         PitchCounts += dy;
     }
@@ -173,7 +187,7 @@ internal sealed class FakeActionGame : IActionGame
 
     public FrameState ReadState() => State();
 
-    public double? ReadYaw() => IsYawReadable ? (Yaw + (CameraMoves % 2 == 0 ? YawNoise : -YawNoise) + 360) % 360 : null;
+    public double? ReadYaw() => FakeYaw ?? (IsYawReadable ? (Yaw + (CameraMoves % 2 == 0 ? YawNoise : -YawNoise) + 360) % 360 : null);
 
     public IReadOnlyList<ScreenText> ReadTexts() => Texts;
 
@@ -182,6 +196,8 @@ internal sealed class FakeActionGame : IActionGame
     public bool HasCloseButton() => CloseButton();
 
     public byte[] ReadThumbnail() => ThumbnailSource?.Invoke() ?? Thumbnail;
+
+    public byte[] ReadDetailThumbnail() => DetailSource();
 
     public Task<GameObservation> ObserveAsync(int imageCount, CancellationToken cancellationToken)
     {

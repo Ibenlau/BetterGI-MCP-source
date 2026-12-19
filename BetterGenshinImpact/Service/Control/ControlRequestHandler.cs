@@ -92,6 +92,15 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
                     logger.LogInformation("控制口：订阅采集路线，来自进程 {ProcessId}", clientProcessId);
                     return Ok(target.SubscribeRoutes());
 
+                case ControlOperations.GameAttach:
+                    var attached = await target.AttachGameAsync(cancellationToken).ConfigureAwait(false);
+                    if (!attached.AlreadyAttached)
+                    {
+                        logger.LogInformation("控制口：已连上游戏，来自进程 {ProcessId}", clientProcessId);
+                    }
+
+                    return Ok(attached);
+
                 case ControlOperations.Frame:
                     var frameRequest = ControlInput.ReadFrame(request.Data);
                     logger.LogDebug("控制口：截取画面，{Frames} 帧，来自进程 {ProcessId}", frameRequest.Frames, clientProcessId);

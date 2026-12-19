@@ -183,9 +183,9 @@ internal sealed class GameFrameObserver
     }
 
     /// <summary>截一帧，缩成很小的灰度图，用来比较画面有没有变化</summary>
-    internal byte[] ReadThumbnail(GameRuntime runtime)
+    internal byte[] ReadThumbnail(GameRuntime runtime, int width = 64, int height = 36)
     {
-        using var gray = ReadGray(runtime, new Size(64, 36));
+        using var gray = ReadGray(runtime, new Size(width, height));
         gray.GetArray(out byte[] pixels);
         return pixels;
     }

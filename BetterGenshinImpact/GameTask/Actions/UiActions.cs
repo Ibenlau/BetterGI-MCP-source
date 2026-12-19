@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
 using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.GameTask.Observation;
 using Vanara.PInvoke;
 
@@ -79,11 +83,43 @@ internal sealed class UiActions(IActionGame game)
     internal async Task ClickUiAsync(int x, int y, ActionGuard guard, GameActionOutcome outcome)
     {
         ClickSafety.EnsureAllowed(game, x, y);
-        var before = game.ReadThumbnail();
         await game.PointAtAsync(x, y, guard).ConfigureAwait(false);
+        // 光标移上去按钮可能变亮，所以移好之后再取对比用的画面。隔半秒再取一张，
+        // 两张合起来就是画面自己会变的范围：雾在飘、特效在闪、棋子在动都在里面。
+        // 点完 0.5 秒和 1 秒各看一次，两次都在的才算：点击的波纹、一闪而过的烟雾不算
+        var first = game.ReadDetailThumbnail();
+        await guard.DelayAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+        var before = game.ReadDetailThumbnail();
         await guard.PressAsync(User32.VK.VK_LBUTTON, ActionTools.TapDuration).ConfigureAwait(false);
         await guard.DelayAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
-        outcome.Details["changed"] = ActionTools.IsDifferent(before, game.ReadThumbnail());
+        var middle = game.ReadDetailThumbnail();
+        await guard.DelayAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+        var after = game.ReadDetailThumbnail();
+        outcome.Details["changed"] = ActionTools.HasNewChange(first, before, middle, after);
+        if (LabMode.IsEnabled)
+        {
+            SaveForLab(x, y, first, before, middle, after);
+        }
+    }
+
+    /// <summary>隔离模式下存下判定用的四张灰度图，拿实机画面调判定。存不了就算了，不影响点击</summary>
+    private static void SaveForLab(int x, int y, params byte[][] images)
+    {
+        try
+        {
+            var folder = Global.Absolute(@"log\lab\click_ui");
+            Directory.CreateDirectory(folder);
+            var name = Path.Combine(folder, $"{DateTime.Now:yyyyMMdd_HHmmss_fff}_{x}_{y}");
+            string[] parts = ["first", "before", "middle", "after"];
+            for (var i = 0; i < images.Length; i++)
+            {
+                var header = Encoding.ASCII.GetBytes($"P5\n{ActionTools.DetailWidth} {images[i].Length / ActionTools.DetailWidth}\n255\n");
+                File.WriteAllBytes($"{name}_{parts[i]}.pgm", [.. header, .. images[i]]);
+            }
+        }
+        catch (Exception)
+        {
+        }
     }
 
     /// <summary>滚动只翻动列表或缩放地图，不会确认任何操作，所以不查敏感文字</summary>

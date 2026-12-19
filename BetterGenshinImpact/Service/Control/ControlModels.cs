@@ -37,6 +37,9 @@ internal static class ControlOperations
     /// <summary>下载脚本仓库并订阅采集路线。启动后立即返回，结果从状态里查</summary>
     internal const string RoutesSubscribe = "routes.subscribe";
 
+    /// <summary>连上已经打开的游戏，等同于在首页点“启动”，但不会替用户打开游戏，也不弹窗</summary>
+    internal const string GameAttach = "game.attach";
+
     /// <summary>截取游戏画面并读取状态，只看不动</summary>
     internal const string Frame = "frame";
 
@@ -107,6 +110,12 @@ internal sealed class ControlStatus
 /// <param name="WasRunning">收到请求时是否有任务在运行</param>
 /// <param name="Stopped">返回时任务是否已经停止</param>
 internal sealed record ControlCancelResult(bool WasRunning, bool Stopped);
+
+/// <summary>
+/// 连上游戏的结果。连不上时返回错误
+/// </summary>
+/// <param name="AlreadyAttached">本来就连着</param>
+internal sealed record ControlAttachResult(bool AlreadyAttached);
 
 /// <summary>
 /// 让脚本继续的参数

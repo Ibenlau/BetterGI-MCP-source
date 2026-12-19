@@ -165,6 +165,79 @@ public sealed class GameActionExecutorTests
         Assert.Equal(true, (await Run(game, new GameAction { Kind = "interact" })).Details["changed"]);
     }
 
+    /// <summary>
+    /// 暂停中给棋子下命令，只多出一面小旗、一条路线，也要报变了：路线可能画在一直闪的棋子身上，也可能离点击处很远。
+    /// 点击处本来就在闪、远处的雾慢慢变浓、点完一闪就消失的波纹，都不算
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, false, false, false, false, true)]
+    [InlineData(false, true, false, false, false, false, false)]
+    [InlineData(false, true, true, false, false, false, true)]
+    [InlineData(false, false, false, true, false, false, true)]
+    [InlineData(false, false, false, false, true, false, false)]
+    [InlineData(false, false, false, false, false, true, false)]
+    [InlineData(false, false, false, false, false, false, false)]
+    public async Task ClickUi_ShouldNoticeSmallMarkButNotAnimation(bool addsMark, bool isAnimated, bool drawsLine, bool drawsFarLine, bool fogCreeps, bool flashesOnce, bool changed)
+    {
+        var reads = 0;
+        var clicked = false;
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu) };
+        game.KeyPressed = key => clicked |= key == User32.VK.VK_LBUTTON;
+        game.DetailSource = () =>
+        {
+            var read = reads++;
+            var image = new byte[ActionTools.DetailWidth * ActionTools.DetailHeight];
+            // 点击处（96,54）旁边一块 10×10 的特效每次都闪一下
+            if (isAnimated && read % 2 == 1)
+            {
+                Fill(image, 92, 48, 10, 200);
+            }
+
+            // 点完多出一面 3×3 的小旗，只占全图的 0.04%
+            if (addsMark && clicked)
+            {
+                Fill(image, 90, 50, 3, 200);
+            }
+
+            // 点完从左边画来一条白色路线，横穿点击处那块一直在闪的特效
+            if (drawsLine && clicked)
+            {
+                Array.Fill(image, (byte)250, 54 * ActionTools.DetailWidth + 70, 40);
+            }
+
+            // 点完在远处画出一条路线，点击处一点没变
+            if (drawsFarLine && clicked)
+            {
+                Array.Fill(image, (byte)120, 15 * ActionTools.DetailWidth + 20, 30);
+            }
+
+            // 远处一大团雾每半秒浓一点
+            if (fogCreeps)
+            {
+                Fill(image, 140, 70, 30, (byte)(100 + read * 5));
+            }
+
+            // 点完第一次看时点击处有一圈波纹，第二次看已经消失
+            if (flashesOnce && read == 2)
+            {
+                Fill(image, 90, 48, 12, 200);
+            }
+
+            return image;
+        };
+
+        static void Fill(byte[] image, int left, int top, int size, byte value)
+        {
+            for (var y = top; y < top + size; y++)
+            {
+                Array.Fill(image, value, y * ActionTools.DetailWidth + left, size);
+            }
+        }
+
+        var outcome = await Run(game, new GameAction { Kind = "click_ui", X = 500, Y = 500 });
+        Assert.Equal(changed, outcome.Details["changed"]);
+    }
+
     /// <summary>同一处两株相同的植物，采走一株后提示文字不变，要看画面</summary>
     [Theory]
     [InlineData(false, true)]

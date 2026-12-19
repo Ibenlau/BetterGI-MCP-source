@@ -44,8 +44,7 @@ internal sealed partial class BetterGiControlTarget
     private async Task<ControlRun> RunAiScriptAsync(string name, CancellationToken cancellationToken)
     {
         var (script, notes) = _aiScripts.Load(name);
-        var runtime = TaskContext.Instance().Runtime
-                      ?? throw new ControlException("game_not_attached", "BetterGI 还没有连接游戏，请在 BetterGI 首页点“启动”。");
+        var runtime = await GetRuntimeAsync(cancellationToken).ConfigureAwait(false);
         if (runtime.Kind != GameRuntimeKind.Win32Window)
         {
             throw new ControlException("unsupported_game", "AI 脚本只支持本机运行的原神窗口，不支持云原神网页版。");

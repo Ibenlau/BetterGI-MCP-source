@@ -44,6 +44,9 @@ internal interface IControlTarget
     /// <summary>下载并订阅采集路线，启动后立即返回</summary>
     ControlSubscription SubscribeRoutes();
 
+    /// <summary>连上已经打开的游戏。游戏没打开、用户急停或主动停止过时抛出 <see cref="ControlException"/></summary>
+    Task<ControlAttachResult> AttachGameAsync(CancellationToken cancellationToken);
+
     /// <summary>截取游戏画面并读取状态，参数已经过校验。现在不能截图时抛出 <see cref="ControlException"/></summary>
     Task<ControlFrame> GetFrameAsync(ControlFrameRequest request, CancellationToken cancellationToken);
 

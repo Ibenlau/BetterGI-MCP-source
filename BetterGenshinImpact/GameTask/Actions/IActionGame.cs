@@ -60,6 +60,9 @@ internal interface IActionGame
     /// <summary>取一份很小的灰度缩略图，用来比较画面有没有变化</summary>
     byte[] ReadThumbnail();
 
+    /// <summary>取一份细一些的灰度图，大小见 <see cref="ActionTools.DetailWidth"/>，用来看细线、小图标这类小变化</summary>
+    byte[] ReadDetailThumbnail();
+
     /// <summary>取一帧灰度画面，大小为 <see cref="TargetTracker.FrameSize"/>，由调用方释放</summary>
     Mat ReadGrayFrame();
 

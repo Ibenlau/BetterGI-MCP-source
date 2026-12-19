@@ -1512,5 +1512,5 @@
   "操控期间鼠标由游戏占用，按 Alt+Tab 可切出并中止当前动作；按 F12 急停，急停后需要在这里重新打开": "While MCP is in control, the game holds your mouse. Press Alt+Tab to switch away and abort the current action. Press F12 for an emergency stop; after that, turn this back on here.",
   "暂时连不上增强版的发布页，请稍后再试。": "Can't reach the enhanced edition's release page right now. Please try again later.",
   "当前已是最新版本！": "You already have the latest version!",
-  "增强版有新版本 {0}，是否打开下载页？\n选“否”不再提醒这个版本，选“取消”下次再说。": "A new version of the enhanced edition is available: {0}. Open the download page?\nChoose \"否\" (No) to stop reminders for this version, or \"取消\" (Cancel) to decide later."
+  "增强版有新版本 {0}，是否去下载？\n选“否”不再提醒这个版本，选“取消”下次再说。": "A new version of the enhanced edition is available: {0}. Download it now?\nChoose \"否\" (No) to stop reminders for this version, or \"取消\" (Cancel) to decide later."
 }

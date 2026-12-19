@@ -128,6 +128,8 @@ internal sealed class RuntimeActionGame(
 
     public byte[] ReadThumbnail() => observer.ReadThumbnail(runtime);
 
+    public byte[] ReadDetailThumbnail() => observer.ReadThumbnail(runtime, ActionTools.DetailWidth, ActionTools.DetailHeight);
+
     public Mat ReadGrayFrame() => observer.ReadGray(runtime, TargetTracker.FrameSize);
 
     public Task<GameObservation> ObserveAsync(int imageCount, CancellationToken cancellationToken)

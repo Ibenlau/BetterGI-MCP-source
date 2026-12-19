@@ -10,17 +10,25 @@ using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Windows;
 using Newtonsoft.Json.Linq;
+using Semver;
 
 namespace BetterGenshinImpact.Service;
 
 /// <summary>
 /// 增强版自己的更新源。只有发包时用 -p:ForkRelease=true 编译才生效，平时编译与上游完全一致。
 /// 官方更新包里没有 MCP，装上会把增强版换回官方版，所以发布包改查自己的发布页。
-/// 换仓库只改 <see cref="Repository"/>。
+/// 先查国内能直连的下载站，连不上或内容不对再查 GitHub。换地址只改 <see cref="MirrorBase"/> 和 <see cref="Repository"/>。
 /// 版本号写成“官方版本+mcp.日期”，如 0.68.0+mcp.20261213。后缀按文字比较，用固定位数的日期才不会比错
 /// </summary>
 internal static class ForkUpdateSource
 {
+    /// <summary>
+    /// 国内能直连的下载站。清单和发布包由 release/publish-r2.mjs 上传
+    /// </summary>
+    private const string MirrorBase = "https://dl.monodock.org/bettergi-mcp/";
+
+    private const string MirrorManifest = MirrorBase + "latest.json";
+
     /// <summary>
     /// 发布页所在的 GitHub 仓库
     /// </summary>
@@ -41,16 +49,16 @@ internal static class ForkUpdateSource
 #endif
 
     /// <summary>
-    /// 检查更新。有新版时只打开发布页，由用户自己下载
+    /// 检查更新。有新版时只用浏览器打开下载地址，由用户自己解压替换
     /// </summary>
     internal static async Task CheckAsync(UpdateOption option, AllConfig config)
     {
         var isManual = option.Trigger == UpdateTrigger.Manual;
-        string? newVersion;
+        ForkRelease? release;
         try
         {
             using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-            newVersion = await GetLatestVersionAsync(httpClient, CancellationToken.None);
+            release = await GetLatestAsync(httpClient, CancellationToken.None);
         }
         catch (Exception) when (isManual)
         {
@@ -58,7 +66,7 @@ internal static class ForkUpdateSource
             return;
         }
 
-        if (newVersion is null || !Global.IsNewVersion(newVersion))
+        if (release is null || !Global.IsNewVersion(release.Version))
         {
             if (isManual)
             {
@@ -68,29 +76,56 @@ internal static class ForkUpdateSource
             return;
         }
 
-        if (!isManual && config.NotShowNewVersionNoticeEndVersion == newVersion)
+        if (!isManual && config.NotShowNewVersionNoticeEndVersion == release.Version)
         {
             return;
         }
 
         var answer = await ThemedMessageBox.QuestionAsync(
-            string.Format(I18nService.Instance.Translate("增强版有新版本 {0}，是否打开下载页？\n选“否”不再提醒这个版本，选“取消”下次再说。"), newVersion),
+            string.Format(I18nService.Instance.Translate("增强版有新版本 {0}，是否去下载？\n选“否”不再提醒这个版本，选“取消”下次再说。"), release.Version),
             I18nService.Instance.Translate("发现新版本"),
             MessageBoxButton.YesNoCancel);
         if (answer == MessageBoxResult.Yes)
         {
-            Process.Start(new ProcessStartInfo(ReleasePage) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(release.DownloadUrl) { UseShellExecute = true });
         }
         else if (answer == MessageBoxResult.No)
         {
-            config.NotShowNewVersionNoticeEndVersion = newVersion;
+            config.NotShowNewVersionNoticeEndVersion = release.Version;
         }
     }
 
     /// <summary>
-    /// 读取最新正式版的版本号。还没有发布过时返回 null，不算出错
+    /// 读取最新正式版。还没有发布过时返回 null，不算出错
     /// </summary>
-    internal static async Task<string?> GetLatestVersionAsync(HttpClient httpClient, CancellationToken cancellationToken)
+    internal static async Task<ForkRelease?> GetLatestAsync(HttpClient httpClient, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await GetFromMirrorAsync(httpClient, cancellationToken);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return await GetFromGitHubAsync(httpClient, cancellationToken);
+        }
+    }
+
+    private static async Task<ForkRelease> GetFromMirrorAsync(HttpClient httpClient, CancellationToken cancellationToken)
+    {
+        var manifest = JObject.Parse(await httpClient.GetStringAsync(MirrorManifest, cancellationToken));
+        var version = (string?)manifest["version"];
+        var url = (string?)manifest["url"];
+        // 只认本站的下载地址，清单被改坏时不会把用户带到别处
+        if (!SemVersion.TryParse(version, SemVersionStyles.Strict, out _)
+            || url is null || !url.StartsWith(MirrorBase, StringComparison.Ordinal))
+        {
+            throw new FormatException("下载站的更新清单不对");
+        }
+
+        return new ForkRelease(version!, url);
+    }
+
+    private static async Task<ForkRelease?> GetFromGitHubAsync(HttpClient httpClient, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApi);
         request.Headers.UserAgent.ParseAdd("BetterGI");
@@ -102,6 +137,14 @@ internal static class ForkUpdateSource
 
         response.EnsureSuccessStatusCode();
         var release = JObject.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
-        return ((string?)release["tag_name"])?.TrimStart('v', 'V');
+        var version = ((string?)release["tag_name"])?.TrimStart('v', 'V');
+        return version is null ? null : new ForkRelease(version, ReleasePage);
     }
 }
+
+/// <summary>
+/// 增强版的一个发布版本
+/// </summary>
+/// <param name="Version">版本号</param>
+/// <param name="DownloadUrl">让用户下载的地址：下载站的压缩包，或 GitHub 发布页</param>
+internal sealed record ForkRelease(string Version, string DownloadUrl);

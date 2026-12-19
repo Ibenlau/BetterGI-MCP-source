@@ -213,6 +213,18 @@ public sealed class ControlPipeTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task GameAttach_ShouldReportResultOrReason()
+    {
+        await using var client = await ConnectAsync();
+        Assert.Equal("game_not_running", (string?)(await SendAsync(client, Request("game.attach")))["errorCode"]);
+
+        _target.AttachResult = new ControlAttachResult(AlreadyAttached: false);
+        var response = await SendAsync(client, Request("game.attach"));
+        Assert.True((bool)response["success"]!);
+        Assert.False((bool)response["data"]!["alreadyAttached"]!);
+    }
+
+    [Fact]
     public async Task Frame_ShouldReportWhyItIsUnavailable()
     {
         await using var client = await ConnectAsync();

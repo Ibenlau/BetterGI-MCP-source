@@ -75,6 +75,12 @@ public sealed class GameRuntimeService
     public bool IsStarting { get; private set; }
 
     /// <summary>
+    /// 上次是主动停止的（如用户点了“停止”），之后还没有再启动。游戏自己退出不算。
+    /// MCP 控制口据此决定能不能自动重新连接
+    /// </summary>
+    public bool IsStoppedManually { get; private set; }
+
+    /// <summary>
     /// <see cref="IsStarting"/> 变化后在 UI 线程上触发
     /// </summary>
     public event EventHandler? StartingChanged;
@@ -127,6 +133,12 @@ public sealed class GameRuntimeService
     /// 等待启动完成后停止截图器：取消任务、停止调度、释放运行环境。不关闭游戏
     /// </summary>
     public Task StopAsync()
+    {
+        IsStoppedManually = true;
+        return RequestStopAsync();
+    }
+
+    private Task RequestStopAsync()
     {
         Interlocked.Increment(ref _stopVersion);
         var uiDispatcher = Application.Current.Dispatcher;
@@ -274,6 +286,7 @@ public sealed class GameRuntimeService
         }
 
         Current = runtime;
+        IsStoppedManually = false;
         _logger.LogDebug("游戏运行环境已绑定：{Kind}，窗口句柄 {Handle}", runtime.Kind, runtime.Window.Handle);
         Started?.Invoke(this, EventArgs.Empty);
     }
@@ -319,7 +332,7 @@ public sealed class GameRuntimeService
     {
         try
         {
-            await StopAsync();
+            await RequestStopAsync();
         }
         catch (Exception ex)
         {

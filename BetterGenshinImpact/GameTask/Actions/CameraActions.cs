@@ -21,6 +21,12 @@ internal sealed class CameraActions(IActionGame game)
     /// <summary>转向到位的误差。小地图朝向的分辨率约 0.5 度</summary>
     private const double YawTolerance = 1;
 
+    /// <summary>转这么多度以上，才能从画面看出镜头转没转</summary>
+    private const double VisibleTurn = 15;
+
+    /// <summary>刚传送完时游戏可能还没接受镜头输入，最多重发几次</summary>
+    private const int MaxTurnRetries = 4;
+
     /// <summary>平时的镜头灵敏度</summary>
     private readonly CameraGain _gain = new(game.InitialCountsPerDegree);
 
@@ -57,6 +63,10 @@ internal sealed class CameraActions(IActionGame game)
                 details["yawAfter"] = end;
                 details["turnedDeg"] = end is null ? null : Math.Round(Normalize(end.Value - start.Value), 1);
                 details["yawErrorDeg"] = end is null ? null : Math.Round(Math.Abs(Normalize(target - end.Value)), 1);
+                if (end is not null && Math.Abs(Normalize(target - end.Value)) > VisibleTurn)
+                {
+                    outcome.Warn("镜头没有转到位，请看新画面，需要时再转一次。");
+                }
             }
         }
 
@@ -144,8 +154,15 @@ internal sealed class CameraActions(IActionGame game)
             {
                 // 水平方向有小地图可读，以实际转过的角度为准
                 var actual = Normalize(newYaw.Value - yaw.Value);
-                gain.Learn(turn, actual);
-                turn = actual;
+                if (IsYawStuck(turn, actual))
+                {
+                    newYaw = null;
+                }
+                else
+                {
+                    gain.Learn(turn, actual);
+                    turn = actual;
+                }
             }
 
             yaw = newYaw;
@@ -187,11 +204,23 @@ internal sealed class CameraActions(IActionGame game)
         return TargetTracker.ToAngles((x - 500) * 1.92, (500 - y) * 1.08, TargetTracker.FocalLength);
     }
 
+    /// <summary>
+    /// 没有小地图的画面（如活动里的炮台视角）可能读出一个固定不变的假朝向。
+    /// 转了不少，读数却几乎没变，就不再信它，否则会以为没转而一直加量转过头
+    /// </summary>
+    private static bool IsYawStuck(double commanded, double actual)
+    {
+        return Math.Abs(commanded) >= 3 && Math.Abs(actual) < Math.Abs(commanded) * 0.15;
+    }
+
     /// <summary>转到目标方位，返回最后读到的朝向</summary>
     internal async Task<double?> TurnToAsync(double yaw, double target, CameraGain gain, ActionGuard guard)
     {
         var current = yaw;
         var isSettled = false;
+        // 读数跟着镜头变过，就是真的朝向。之后的小幅微调读数可能晚一点才变，不能当成假朝向
+        var isYawReal = false;
+        var retries = 0;
         for (var i = 0; i < 16; i++)
         {
             var error = Normalize(target - current);
@@ -211,6 +240,7 @@ internal sealed class CameraActions(IActionGame game)
                 isSettled = false;
                 // 单次不超过 60 度：比例还没学准时也不会转过半圈，避免分不清方向
                 var step = Math.Clamp(error, -60, 60);
+                var view = game.ReadThumbnail();
                 await MoveCameraAsync(step * gain.CountsPerDegree, 0, guard).ConfigureAwait(false);
                 await guard.DelayAsync(TimeSpan.FromMilliseconds(130)).ConfigureAwait(false);
                 var next = await ReadYawAsync(guard).ConfigureAwait(false);
@@ -219,6 +249,25 @@ internal sealed class CameraActions(IActionGame game)
                     return null;
                 }
 
+                if (!isYawReal && IsYawStuck(step, Normalize(next.Value - current)))
+                {
+                    if (Math.Abs(step) < VisibleTurn || ActionTools.IsViewChanged(view, game.ReadThumbnail()))
+                    {
+                        return null;
+                    }
+
+                    // 画面也没变，是镜头真的没转，等一下再发
+                    if (retries++ == MaxTurnRetries)
+                    {
+                        return current;
+                    }
+
+                    await guard.DelayAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false);
+                    current = await ReadYawAsync(guard).ConfigureAwait(false) ?? current;
+                    continue;
+                }
+
+                isYawReal = true;
                 gain.Learn(step, Normalize(next.Value - current));
                 current = next.Value;
                 continue;

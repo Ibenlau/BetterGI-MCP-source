@@ -91,6 +91,16 @@ internal sealed class FakeControlTarget : IControlTarget
 
     public ControlSubscription SubscribeRoutes() => new() { Id = 1, Running = true };
 
+    /// <summary>为 null 时连不上：游戏没有打开</summary>
+    public ControlAttachResult? AttachResult { get; set; }
+
+    public Task<ControlAttachResult> AttachGameAsync(CancellationToken cancellationToken)
+    {
+        return AttachResult is { } result
+            ? Task.FromResult(result)
+            : Task.FromException<ControlAttachResult>(new ControlException("game_not_running", "游戏没有打开。"));
+    }
+
     public async Task<ControlFrame> GetFrameAsync(ControlFrameRequest request, CancellationToken cancellationToken)
     {
         FrameRequest = request;

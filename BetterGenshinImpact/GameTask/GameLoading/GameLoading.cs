@@ -44,6 +44,7 @@ public class GameLoadingTrigger : ITaskTrigger
     // private int _noneClickCount, _wmNoneClickCount;
 
     private DateTime _prevExecuteTime = DateTime.MinValue;
+    private DateTime _prevButtonCheckTime = DateTime.MinValue;
 
     /// <summary>
     /// 实例在启动截图器时创建，5 分钟计时从这里开始
@@ -70,6 +71,16 @@ public class GameLoadingTrigger : ITaskTrigger
         // 2s 一次
         if ((DateTime.Now - _prevExecuteTime).TotalMilliseconds <= 2000)
         {
+            // “点击进入”每 2 秒明暗一轮，只有最亮的一小段认得出。也 2 秒看一次会一直碰上暗的时候，所以中间补看按钮
+            if ((DateTime.Now - _prevButtonCheckTime).TotalMilliseconds >= 300)
+            {
+                _prevButtonCheckTime = DateTime.Now;
+                if (TryClickEnterGame(content))
+                {
+                    _prevExecuteTime = DateTime.Now; // 点过后照旧隔 2 秒再看
+                }
+            }
+
             return;
         }
 
@@ -139,24 +150,8 @@ public class GameLoadingTrigger : ITaskTrigger
             IsBiliJudged = true;
         }
 
-        // 官服流程：先识别并点击顶号或切号的后一次“进入游戏”弹窗按钮
-        if (!IsBili)
+        if (TryClickEnterGame(content))
         {
-            var extraEnterGameBtn = content.CaptureRectArea.Find(RecognitionAssets.Get("GameLoading", "ChooseEnterGame", content.CaptureRectArea));
-            if (!extraEnterGameBtn.IsEmpty())
-            {
-                extraEnterGameBtn.Click();
-                return;
-            }
-        }
-
-        // 点击进入游戏按钮
-        var ra = content.CaptureRectArea.Find(RecognitionAssets.Get("GameLoading", "EnterGame", content.CaptureRectArea));
-
-        if (!ra.IsEmpty())
-        {
-            InputHub.Background.Mouse.LeftButtonClick();
-            biliLoginClicked = true;
             return;
         }
 
@@ -214,6 +209,42 @@ public class GameLoadingTrigger : ITaskTrigger
             Debug.WriteLine("[GameLoading] 跳过原石");
             return;
         }
+    }
+
+    /// <summary>
+    /// 认到进入游戏的按钮就点，点了返回 true
+    /// </summary>
+    private bool TryClickEnterGame(CaptureContent content)
+    {
+        // 官服流程：先识别并点击顶号或切号的后一次“进入游戏”弹窗按钮
+        if (!IsBili)
+        {
+            var extraEnterGameBtn = content.CaptureRectArea.Find(RecognitionAssets.Get("GameLoading", "ChooseEnterGame", content.CaptureRectArea));
+            if (!extraEnterGameBtn.IsEmpty())
+            {
+                extraEnterGameBtn.Click();
+                return true;
+            }
+        }
+
+        // 点击进入游戏按钮
+        var ra = content.CaptureRectArea.Find(RecognitionAssets.Get("GameLoading", "EnterGame", content.CaptureRectArea));
+
+        if (!ra.IsEmpty())
+        {
+            // 游戏按鼠标的真实位置判断点在哪，只发点击消息时，鼠标停在画面外或按钮外就点不动。
+            // 游戏不在前台时不动用户的鼠标；网页版不看真实鼠标，也照旧
+            if (TaskContext.Instance().Runtime?.Window is { RequiresForeground: true } && SystemControl.IsGenshinImpactActive())
+            {
+                ra.Move();
+            }
+
+            InputHub.Background.Mouse.LeftButtonClick();
+            biliLoginClicked = true;
+            return true;
+        }
+
+        return false;
     }
 
     // B服登录窗口检测
