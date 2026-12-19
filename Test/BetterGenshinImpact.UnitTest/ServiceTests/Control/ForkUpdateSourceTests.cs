@@ -46,6 +46,27 @@ public sealed class ForkUpdateSourceTests
         Assert.Equal(new ForkRelease("0.68.0+mcp.20261213", "https://github.com/Ibenlau/BetterGI-MCP/releases/latest"), release);
     }
 
+    [Fact]
+    public void Updater_ShouldNotBeTheOfficialOne()
+    {
+        Assert.NotEqual("BetterGI.update.exe", ForkUpdateSource.UpdaterName, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void MissingOrBrokenUpdater_ShouldFallBackToBrowser()
+    {
+        var broken = Path.GetTempFileName();
+        try
+        {
+            Assert.False(ForkUpdateSource.TryStartUpdater(broken + ".missing.exe"));
+            Assert.False(ForkUpdateSource.TryStartUpdater(broken));
+        }
+        finally
+        {
+            File.Delete(broken);
+        }
+    }
+
     [Theory]
     [InlineData("0.68.0", "0.68.0+mcp.20261213", true)]
     [InlineData("0.68.0+mcp.20261231", "0.68.0+mcp.20270101", true)]

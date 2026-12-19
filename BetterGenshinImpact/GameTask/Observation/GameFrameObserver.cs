@@ -174,6 +174,28 @@ internal sealed class GameFrameObserver
             .ToList();
     }
 
+    /// <summary>截一帧，在一块区域里找识别图</summary>
+    internal ImageMatch FindImage(GameRuntime runtime, Mat image, FrameArea area)
+    {
+        using var region = ToRegion(Capture(runtime.Capture));
+        return ImageMatch.Find(region.SrcMat, image, area);
+    }
+
+    /// <summary>截一帧，按区域裁成识别图，大小换算到 1920×1080，由调用方释放</summary>
+    internal IReadOnlyList<Mat> CropImages(GameRuntime runtime, IEnumerable<FrameArea> areas)
+    {
+        using var region = ToRegion(Capture(runtime.Capture));
+        var frame = region.SrcMat;
+        var scale = ImageMatch.ReferenceWidth / (double)frame.Width;
+        return areas.Select(area =>
+        {
+            using var part = new Mat(frame, area.ToPixels(frame.Width, frame.Height));
+            var image = new Mat();
+            Cv2.Resize(part, image, default, scale, scale, InterpolationFlags.Cubic);
+            return image;
+        }).ToList();
+    }
+
     /// <summary>截一帧，看右上角有没有白色关闭按钮</summary>
     internal bool HasCloseButton(GameRuntime runtime)
     {

@@ -27,6 +27,9 @@ internal sealed class AiScriptProgress
     /// <summary>提前停下的原因，见 <see cref="ActionStopReasons"/></summary>
     internal string? StopReason { get; set; }
 
+    /// <summary>没做完时，从顶层第几步接着跑</summary>
+    internal int? ResumeFrom { get; set; }
+
     /// <summary>运行了多少秒</summary>
     internal double Seconds { get; set; }
 

@@ -31,9 +31,18 @@ public sealed partial class ActionPermission : ObservableObject
     [ObservableProperty]
     private bool _isAllowed = true;
 
-    /// <summary>本次运行中 MCP 是否操控过。没用过 MCP 的用户看不到这个开关</summary>
+    /// <summary>本次运行中 MCP 是否操控过，或用户关过开关。都没有时首页不显示这个开关</summary>
     [ObservableProperty]
     private bool _isUsed;
+
+    /// <summary>在“MCP”页关掉后，首页也要显示这个开关：给 AI 的提示都是叫用户去首页打开</summary>
+    partial void OnIsAllowedChanged(bool value)
+    {
+        if (!value)
+        {
+            IsUsed = true;
+        }
+    }
 
     /// <summary>
     /// 用户急停：立即停止动作，并且不再允许操控

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using BetterGenshinImpact.Core.Recognition;
+using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
@@ -22,8 +23,8 @@ internal sealed class FrameStateReader
     /// <summary>1080P 下相邻两个角色编号的纵向间距，实测值</summary>
     private const int SlotDistance = 91;
 
-    /// <summary>返回按钮的识别对象，按画面尺寸缓存</summary>
-    private static readonly ConcurrentDictionary<Size, RecognitionObject> ReturnButtonCache = new();
+    /// <summary>小图标的识别对象，按图片和画面尺寸缓存</summary>
+    private static readonly ConcurrentDictionary<(string File, Size Size), RecognitionObject> IconCache = new();
 
     private readonly object _yawLock = new();
 
@@ -36,12 +37,14 @@ internal sealed class FrameStateReader
     {
         var scene = ReadScene(region, out var isBlank);
         var isPlaying = scene is FrameScenes.World or FrameScenes.Domain;
+        var (prompt, promptY) = isPlaying || scene == FrameScenes.Dialog ? ReadInteractPrompt(region) : default;
         return new FrameState
         {
             Scene = scene,
             Blank = isBlank,
             YawDeg = isPlaying ? ReadYaw(region.SrcMat) : null,
-            InteractPrompt = isPlaying || scene == FrameScenes.Dialog ? ReadInteractPrompt(region) : null,
+            InteractPrompt = prompt,
+            InteractPromptY = promptY,
             ActiveCharacter = isPlaying ? ReadActiveCharacter(region) : null,
             Motion = isPlaying ? ReadMotion(region) : null
         };
@@ -85,27 +88,67 @@ internal sealed class FrameStateReader
             return FrameScenes.Domain;
         }
 
-        return Bv.IsInAnyClosableUi(region) || Bv.IsInPromptDialog(region) || HasReturnButton(region) ? FrameScenes.Menu : FrameScenes.Unknown;
+        if (Bv.IsInAnyClosableUi(region) || Bv.IsInPromptDialog(region) || HasReturnButton(region))
+        {
+            return FrameScenes.Menu;
+        }
+
+        // 画面半透明、只能看不能选的剧情没有“隐藏界面”按钮，上面认不出，改看左上角的对话记录图标
+        if (HasReviewButton(region))
+        {
+            return FrameScenes.Dialog;
+        }
+
+        return HasConfirmAndCancel(region) ? FrameScenes.Menu : FrameScenes.Unknown;
     }
 
     /// <summary>左上角是否有圆形返回按钮，派蒙菜单和聊天界面用它代替右上角的关闭按钮</summary>
-    private static bool HasReturnButton(ImageRegion region)
+    /// <remarks>与 ElementRecognition.GetChatBackButton 是同一个模板，但那个方法每次都重新读文件</remarks>
+    private static bool HasReturnButton(ImageRegion region) =>
+        HasIcon(region, "UseRedeemCode", "esc_return_button.png", new Rect(0, 0, 160, 160), 0.72);
+
+    /// <summary>
+    /// 左上角是否有对话记录图标。图标前的文字长短随语言变，横向留宽；纵向固定，只留几像素。
+    /// 866 张实机截图里，剧情都在 0.87 以上，其余画面在这个范围内不到 0.8
+    /// </summary>
+    private static bool HasReviewButton(ImageRegion region) =>
+        HasIcon(region, "AutoSkip", "chat_review.png", new Rect(130, 33, 300, 30), 0.85);
+
+    /// <summary>是否同时有白色的确认和取消按钮，提交道具的界面只有这两个，没有关闭按钮</summary>
+    private static bool HasConfirmAndCancel(ImageRegion region)
     {
-        // 与 ElementRecognition.GetChatBackButton 是同一个模板，但那个方法每次都重新读文件
-        var recognitionObject = ReturnButtonCache.GetOrAdd(new Size(region.Width, region.Height), static size =>
+        using var cancel = region.Find(ElementRecognition.Get("BtnWhiteCancel", region));
+        if (!cancel.IsExist())
         {
-            var scale = Math.Min(size.Width / 1920d, 1);
+            return false;
+        }
+
+        // 两个模板长得像，会在同一个按钮上都命中，所以要求并排
+        using var confirm = region.Find(ElementRecognition.Get("BtnWhiteConfirm", region));
+        return confirm.IsExist() && confirm.X - cancel.X > region.Width / 10 && Math.Abs(confirm.Y - cancel.Y) < region.Height / 50;
+    }
+
+    /// <param name="region">整张游戏画面</param>
+    /// <param name="feature">图片所在的功能目录</param>
+    /// <param name="file">图片文件名</param>
+    /// <param name="area">查找范围，按 1080P 写</param>
+    /// <param name="threshold">相似度下限</param>
+    private static bool HasIcon(ImageRegion region, string feature, string file, Rect area, double threshold)
+    {
+        var recognitionObject = IconCache.GetOrAdd((file, new Size(region.Width, region.Height)), key =>
+        {
+            var scale = Math.Min(key.Size.Width / 1920d, 1);
             return new RecognitionObject
             {
-                Name = "ReturnButton",
+                Name = file,
                 RecognitionType = RecognitionTypes.TemplateMatch,
-                TemplateImageMat = GameTaskManager.LoadAssetImage("UseRedeemCode", "esc_return_button.png", size.Width, size.Height),
-                RegionOfInterest = new Rect(0, 0, (int)(160 * scale), (int)(160 * scale)),
-                Threshold = 0.72
+                TemplateImageMat = GameTaskManager.LoadAssetImage(feature, file, key.Size.Width, key.Size.Height),
+                RegionOfInterest = new Rect((int)(area.X * scale), (int)(area.Y * scale), (int)(area.Width * scale), (int)(area.Height * scale)),
+                Threshold = threshold
             }.InitTemplate();
         });
-        using var button = region.Find(recognitionObject);
-        return button.IsExist();
+        using var icon = region.Find(recognitionObject);
+        return icon.IsExist();
     }
 
     /// <summary>
@@ -131,9 +174,10 @@ internal sealed class FrameStateReader
         return Cv2.CountNonZero(foreground) < pixels.Length / 10;
     }
 
-    private static string? ReadInteractPrompt(ImageRegion region)
+    private static (string? Text, int? Y) ReadInteractPrompt(ImageRegion region)
     {
-        return Bv.FindF(region) ? Bv.FindFKeyText(region).Trim() : null;
+        using var key = region.Find(AutoPickAssets.Get(region, TaskContext.Instance().Config.AutoPickConfig.PickKey).PickRo);
+        return key.IsExist() ? (Bv.FindFKeyText(region).Trim(), key.Y * 1000 / region.Height) : (null, null);
     }
 
     /// <summary>从小地图读取朝向，看不清时返回 null</summary>

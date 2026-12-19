@@ -5,6 +5,8 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Factory;
+using BetterGenshinImpact.GameTask.AutoPathing;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.Common;
@@ -22,7 +24,7 @@ namespace BetterGenshinImpact.GameTask.Actions;
 internal sealed record TeleportResult(string To, int OtherMatches);
 
 /// <summary>
-/// 把 BetterGI 现有的自动战斗和传送当作一个动作来用，做法和用户的设置都不变
+/// 把 BetterGI 现有的自动战斗、传送和地图追踪当作一个动作来用，做法和用户的设置都不变
 /// </summary>
 internal static class BuiltInTasks
 {
@@ -84,6 +86,27 @@ internal static class BuiltInTasks
             }
         }, cancellationToken).ConfigureAwait(false);
         return new TeleportResult(TeleportTargets.Describe(target!), points.Count - 1);
+    }
+
+    /// <summary>跑一条路线，和在“地图追踪”里运行一样，按用户的设置换队伍、回血和拾取。没走完时抛出异常</summary>
+    internal static Task FollowPathAsync(string file, CancellationToken cancellationToken)
+    {
+        return RunAsync(async () =>
+        {
+            var path = PathingTask.BuildFromFilePath(file)
+                       ?? throw new InvalidOperationException("这条路线要更新版本的 BetterGI 才能跑。");
+            var executor = new PathExecutor(cancellationToken);
+            if (!executor.PartyConfig.Enabled || executor.PartyConfig.AutoPickEnabled)
+            {
+                TaskTriggerDispatcher.InstanceNullable()?.AddTrigger("AutoPick");
+            }
+
+            await executor.Pathing(path);
+            if (!executor.SuccessEnd)
+            {
+                throw new InvalidOperationException("路线没有走完，原因见 BetterGI 日志。");
+            }
+        }, cancellationToken);
     }
 
     /// <summary>地图淡入时刚认出来，下一帧又可能认不出，所以多试几次</summary>

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
@@ -77,6 +78,8 @@ internal sealed class RuntimeActionGame(
             : null;
     }
 
+    public bool IsFullAccess => FullAccess.Instance.Read();
+
     public User32.VK? GetKey(GIActions action)
     {
         var key = action.ToActionKey();
@@ -111,6 +114,13 @@ internal sealed class RuntimeActionGame(
             : null;
     }
 
+    public bool IsCursorVisible()
+    {
+        var info = new User32.CURSORINFO { cbSize = (uint)Marshal.SizeOf<User32.CURSORINFO>() };
+        // 有的程序不改显示标志，而是把光标设成空的，所以两样都看
+        return User32.GetCursorInfo(ref info) && info.flags.HasFlag(User32.CursorState.CURSOR_SHOWING) && !info.hCursor.IsNull;
+    }
+
     private bool IsOnGame(POINT point)
     {
         return (nint)User32.GetAncestor(User32.WindowFromPoint(point), User32.GetAncestorFlag.GA_ROOT) == runtime.Window.Handle;
@@ -123,6 +133,8 @@ internal sealed class RuntimeActionGame(
     public double? ReadYaw() => observer.ReadYaw(runtime);
 
     public IReadOnlyList<ScreenText> ReadTexts() => observer.ReadTexts(runtime);
+
+    public ImageMatch FindImage(Mat image, FrameArea area) => observer.FindImage(runtime, image, area);
 
     public bool HasCloseButton() => observer.HasCloseButton(runtime);
 
@@ -141,6 +153,8 @@ internal sealed class RuntimeActionGame(
     public Task FightAsync(TimeSpan duration, CancellationToken cancellationToken) => BuiltInTasks.FightAsync(duration, cancellationToken);
 
     public Task<TeleportResult> TeleportAsync(string to, CancellationToken cancellationToken) => BuiltInTasks.TeleportAsync(to, cancellationToken);
+
+    public Task FollowPathAsync(string file, CancellationToken cancellationToken) => BuiltInTasks.FollowPathAsync(file, cancellationToken);
 
     public string? GetFrameScene(long frameId) => observer.GetFrameScene(frameId);
 }

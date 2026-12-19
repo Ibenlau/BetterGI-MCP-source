@@ -96,6 +96,9 @@ public partial class HomePageViewModel : ViewModel, IDisposable
     /// <summary>是否允许 MCP 操控角色，MCP 操控过之后才在首页显示</summary>
     public ActionPermission ActionPermission => ActionPermission.Instance;
 
+    /// <summary>用户打开完全访问模式后，首页一直提醒</summary>
+    public FullAccess FullAccess => FullAccess.Instance;
+
     private readonly IMaskWindowHost _maskWindowHost;
     private readonly CustomHtmlMaskService _customHtmlMaskService;
     private readonly ILogger<HomePageViewModel> _logger = App.GetLogger<HomePageViewModel>();

@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 namespace BetterGenshinImpact.GameTask.Actions;
 
 /// <summary>
-/// 交给 BetterGI 现有功能去做的动作：自动战斗、传送
+/// 交给 BetterGI 现有功能去做的动作：自动战斗、传送、跑路线
 /// </summary>
 internal sealed class TaskActions(IActionGame game)
 {
@@ -38,6 +38,13 @@ internal sealed class TaskActions(IActionGame game)
                 outcome.Details["otherMatches"] = result.OtherMatches;
             }
         }, guard, outcome);
+    }
+
+    internal async Task FollowPathAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        await RunAsync(() => game.FollowPathAsync(action.File!, guard.Token), guard, outcome).ConfigureAwait(false);
+        outcome.Details["seconds"] = Math.Round(stopwatch.Elapsed.TotalSeconds, 1);
     }
 
     /// <summary>现有功能用各种异常表示没做成，原因照实告诉客户端。动作被停止时以看护的原因为准</summary>

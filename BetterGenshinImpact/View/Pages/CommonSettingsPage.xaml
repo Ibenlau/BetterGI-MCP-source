@@ -2504,6 +2504,33 @@
             </StackPanel>
         </ui:CardExpander>
 
+        <!--  增强版的反馈入口，只在发布包里显示  -->
+        <ui:CardControl Margin="0,0,0,12"
+                        Icon="{ui:SymbolIcon PersonFeedback24}"
+                        Visibility="{Binding ShowForkFeedback, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <ui:CardControl.Header>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <ui:TextBlock Grid.Row="0"
+                                  Grid.Column="0"
+                                  FontTypography="Body"
+                                  Text="{i18n:T 反馈问题}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Grid.Column="0"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 写一句话就能提交，不用注册账号}"
+                                  TextWrapping="Wrap" />
+                </Grid>
+            </ui:CardControl.Header>
+            <ui:Button Margin="0,0,36,0"
+                       Command="{Binding OpenForkFeedbackCommand}"
+                       Content="{i18n:T 反馈}" />
+        </ui:CardControl>
+
         <!--  About Option  -->
         <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon Info24}">
             <ui:CardControl.Header>

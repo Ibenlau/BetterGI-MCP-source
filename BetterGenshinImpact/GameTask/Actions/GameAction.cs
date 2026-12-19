@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using BetterGenshinImpact.GameTask.Observation;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.GameTask.Actions;
 
@@ -100,13 +101,26 @@ internal static class GameActionKinds
     /// <summary>截一张图留到结果里。只能用在 AI 脚本里</summary>
     internal const string Snap = "snap";
 
+    /// <summary>点按或按住一个字母、数字键，用在小游戏这类有专用按键的地方。只能用在 AI 脚本里</summary>
+    internal const string Press = "press";
+
+    /// <summary>跑脚本包里的一条路线。只能用在 AI 脚本里</summary>
+    internal const string Path = "path";
+
+    /// <summary>执行脚本包里的一条自定义指令。只能用在 AI 脚本里</summary>
+    internal const string Call = "call";
+
+    /// <summary>停下来交给模型或用户，做完再从下一步接着跑。只能用在 AI 脚本里</summary>
+    internal const string Handoff = "handoff";
+
     /// <summary>
     /// 可以放进 AI 脚本的动作。比 <see cref="Steps"/> 多了点击界面：脚本是看过画面后写的，每次点击仍现场检查。
-    /// 不含要转一圈截图、调时间、战斗、传送这类自带流程的动作
+    /// 不含要转一圈截图、调时间的动作
     /// </summary>
     internal static readonly IReadOnlySet<string> ScriptSteps = new HashSet<string>(Steps)
     {
-        ClickUi, Scroll, Open, Back, ElementalSight, AimShot, Hold, Release, WaitFor, Repeat, Snap
+        ClickUi, Scroll, Open, Back, ElementalSight, AimShot, Hold, Release, WaitFor, Repeat, Snap,
+        Press, Path, Teleport, Fight, Call, Handoff
     };
 }
 
@@ -187,7 +201,7 @@ internal sealed record GameAction
     /// <summary>AI 脚本里：从脚本开始算，第几秒开始这一步。不给时紧接着上一步</summary>
     public double? At { get; init; }
 
-    /// <summary>后台按住、抬起的键，见 <see cref="AiScriptPlayer.HoldKeys"/>。抬起时不给表示全部抬起</summary>
+    /// <summary>后台按住、抬起的键，见 <see cref="AiScriptPlayer.HoldKeys"/>，抬起时不给表示全部抬起；press 时为一个字母或数字</summary>
     public string? Key { get; init; }
 
     /// <summary>等待或提前结束重复的条件</summary>
@@ -201,6 +215,31 @@ internal sealed record GameAction
 
     /// <summary>截图的说明，写在结果里</summary>
     public string? Label { get; init; }
+
+    /// <summary>AI 脚本里：要点的识别图，代替坐标</summary>
+    public string? Image { get; init; }
+
+    /// <summary>只在这个区域里找识别图，[左, 上, 右, 下]，0–1000</summary>
+    public int[]? Region { get; init; }
+
+    /// <summary>识别图要多像才算找到，0.5–0.99</summary>
+    public double? Threshold { get; init; }
+
+    /// <summary>AI 脚本里：要跑的路线，写脚本包里的名称</summary>
+    public string? File { get; init; }
+
+    /// <summary>AI 脚本里：要执行的自定义指令</summary>
+    public string? Command { get; init; }
+
+    /// <summary>自定义指令的参数</summary>
+    public JObject? Args { get; init; }
+
+    /// <summary>停下来交接时，写给接手的模型或用户：现在要做什么</summary>
+    public string? Message { get; init; }
+
+    /// <summary>自定义指令换好参数、检查过的步骤。每次运行前现算，不保存</summary>
+    [JsonIgnore]
+    public IReadOnlyList<GameAction>? Expanded { get; init; }
 
     /// <summary>控制口调整过参数时的说明，随结果告诉客户端</summary>
     [JsonIgnore]
@@ -293,6 +332,9 @@ internal static class ActionStopReasons
 
     /// <summary>AI 脚本等画面时超时</summary>
     internal const string WaitTimeout = "wait_timeout";
+
+    /// <summary>AI 脚本走到了要交接的一步，这是有意安排的</summary>
+    internal const string Handoff = "handoff";
 }
 
 /// <summary>
@@ -309,7 +351,13 @@ internal sealed record AiScriptCondition
     /// <summary>画面上出现含有这些字的文字</summary>
     public string? Text { get; init; }
 
-    /// <summary>只在这个区域里找文字，[左, 上, 右, 下]，0–1000</summary>
+    /// <summary>画面上出现这张识别图，写脚本包里的名称</summary>
+    public string? Image { get; init; }
+
+    /// <summary>识别图要多像才算找到，0.5–0.99</summary>
+    public double? Threshold { get; init; }
+
+    /// <summary>只在这个区域里找文字或识别图，[左, 上, 右, 下]，0–1000</summary>
     public int[]? Region { get; init; }
 }
 

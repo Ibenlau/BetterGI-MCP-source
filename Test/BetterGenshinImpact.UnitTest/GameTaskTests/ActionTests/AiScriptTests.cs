@@ -176,7 +176,7 @@ public sealed class AiScriptTests
         await new GameActionExecutor(game).RunScriptAsync([
             new GameAction { Kind = "hold", Key = "forward", Seconds = 30 },
             new GameAction { Kind = "repeat", Times = 100, Steps = [new GameAction { Kind = "wait", Seconds = 1 }] }
-        ], progress, TimeSpan.FromMilliseconds(300)).WaitAsync(TimeSpan.FromSeconds(3));
+        ], progress, maxDuration: TimeSpan.FromMilliseconds(300)).WaitAsync(TimeSpan.FromSeconds(3));
 
         Assert.Equal(ActionStopReasons.Timeout, progress.StopReason);
         Assert.False(progress.Completed);

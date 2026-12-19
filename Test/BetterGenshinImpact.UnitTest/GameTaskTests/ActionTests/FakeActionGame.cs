@@ -104,6 +104,8 @@ internal sealed class FakeActionGame : IActionGame
 
     public string? GetStopReason() => StopReason;
 
+    public bool IsFullAccess { get; set; }
+
     public User32.VK? GetKey(GIActions action) => UnboundActions.Contains(action)
         ? null
         : action switch
@@ -180,6 +182,10 @@ internal sealed class FakeActionGame : IActionGame
 
     public (int X, int Y)? GetCursor() => IsCursorOnGame ? Cursor ?? (500, 500) : null;
 
+    public bool CursorVisible { get; set; }
+
+    public bool IsCursorVisible() => CursorVisible;
+
     /// <summary>每次滚动的格数，按先后顺序</summary>
     public List<int> Scrolls { get; } = [];
 
@@ -189,7 +195,20 @@ internal sealed class FakeActionGame : IActionGame
 
     public double? ReadYaw() => FakeYaw ?? (IsYawReadable ? (Yaw + (CameraMoves % 2 == 0 ? YawNoise : -YawNoise) + 360) % 360 : null);
 
-    public IReadOnlyList<ScreenText> ReadTexts() => Texts;
+    /// <summary>每次识别文字之后做什么，用来模拟这时画面变了</summary>
+    public Action? TextsRead { get; set; }
+
+    public IReadOnlyList<ScreenText> ReadTexts()
+    {
+        List<ScreenText> texts = [.. Texts];
+        TextsRead?.Invoke();
+        return texts;
+    }
+
+    /// <summary>识别图在画面上的位置和相似度</summary>
+    public Func<Mat, FrameArea, ImageMatch> Image { get; set; } = (_, _) => default;
+
+    public ImageMatch FindImage(Mat image, FrameArea area) => Image(image, area);
 
     public Func<bool> CloseButton { get; set; } = () => false;
 
@@ -215,6 +234,15 @@ internal sealed class FakeActionGame : IActionGame
     {
         await BuiltInTask(cancellationToken);
         return new TeleportResult(to + "旁边的锚点", 3);
+    }
+
+    /// <summary>跑过的路线</summary>
+    public List<string> Followed { get; } = [];
+
+    public Task FollowPathAsync(string file, CancellationToken cancellationToken)
+    {
+        Followed.Add(file);
+        return BuiltInTask(cancellationToken);
     }
 
     public string? GetFrameScene(long frameId) => FrameScenes.GetValueOrDefault(frameId);

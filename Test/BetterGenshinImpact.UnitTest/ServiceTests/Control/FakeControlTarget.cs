@@ -81,10 +81,11 @@ internal sealed class FakeControlTarget : IControlTarget
 
     public ControlAiScript? SavedScript { get; private set; }
 
-    public ControlAiScriptSaved SaveAiScript(ControlAiScript script, IReadOnlyList<string> notes)
+    public Task<ControlAiScriptSaved> SaveAiScriptAsync(ControlAiScript script, ControlAiScriptParts parts, CancellationToken cancellationToken)
     {
-        SavedScript = script;
-        return new ControlAiScriptSaved(script.Name!, false, script.Steps!.Count, notes.Count > 0 ? notes : null);
+        var (checkedScript, notes) = ControlInput.CheckAiScript(script, new AiScriptAssets());
+        SavedScript = checkedScript;
+        return Task.FromResult(new ControlAiScriptSaved(checkedScript.Name!, false, checkedScript.Steps!.Count, notes.Count > 0 ? notes : null));
     }
 
     public ControlFrame GetAiScriptSnap(int index) => Frame ?? throw new ControlException("snap_not_found", "没有这张截图。");

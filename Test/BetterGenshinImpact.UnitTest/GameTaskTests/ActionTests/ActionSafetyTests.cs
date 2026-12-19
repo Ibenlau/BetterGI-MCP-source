@@ -30,6 +30,90 @@ public sealed class ActionSafetyTests
         Assert.Empty(game.Pressed);
     }
 
+    /// <summary>用户打开完全访问模式后不查文字，直接点；窗口被挡住照样不点，急停照样抬键</summary>
+    [Fact]
+    public async Task FullAccess_ShouldSkipOnlySpendingCheck()
+    {
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu), IsFullAccess = true };
+        game.TextsRead = () => Assert.Fail("完全访问模式不该再识别文字");
+        game.Texts.Add(new ScreenText("祈愿", 480, 490, 520, 510));
+        Assert.True((await Run(game, new GameAction { Kind = "click_ui", X = 500, Y = 500 })).Completed);
+        Assert.True((await Run(game, new GameAction { Kind = "interact" })).Completed);
+        Assert.Equal([User32.VK.VK_LBUTTON, User32.VK.VK_F], game.Pressed);
+
+        var running = Run(game, new GameAction { Kind = "attack", Seconds = 5 });
+        await WaitUntil(() => game.Held.Count > 0);
+        game.StopReason = "user_stop";
+        Assert.Equal("user_stop", (await running).StopReason);
+        Assert.Empty(game.Held);
+
+        game.StopReason = null;
+        game.IsCursorOnGame = false;
+        game.CursorVisible = true;
+        Assert.Equal("covered", (await Assert.ThrowsAsync<GameActionRejectedException>(
+            () => Run(game, new GameAction { Kind = "click_ui", X = 500, Y = 500 }))).Code);
+    }
+
+    /// <summary>只有明确写着 true 才算打开，改了立刻生效</summary>
+    [Fact]
+    public void FullAccess_ShouldBeOffUnlessFileSaysTrue()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"BetterGI.UnitTest.{Guid.NewGuid():N}.json");
+        var access = new FullAccess(path);
+        try
+        {
+            Assert.False(access.Read());
+            foreach (var (text, expected) in new[] { ("{\"fullAccess\":true}", true), ("{\"fullAccess\":\"true\"}", false), ("{\"fullAccess\":1}", false), ("[true]", false), ("{坏的", false), ("", false) })
+            {
+                File.WriteAllText(path, text);
+                Assert.Equal(expected, access.Read());
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>弹窗刚出来时界面还被认成大世界，靠光标已经出现来判断；平时攻击不查文字</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task Attack_ShouldCheckTextWhenCursorAppears(bool isCursorVisible, bool isBlocked)
+    {
+        var game = new FakeActionGame { CursorVisible = isCursorVisible };
+        game.MoveCursor(500, 500);
+        game.Texts.Add(new ScreenText("购买", 480, 490, 520, 510));
+        var running = Run(game, new GameAction { Kind = "attack" });
+        if (isBlocked)
+        {
+            Assert.Equal("needs_user", (await Assert.ThrowsAsync<GameActionRejectedException>(() => running)).Code);
+        }
+        else
+        {
+            await running;
+        }
+
+        Assert.Equal(isBlocked, game.Pressed.Count == 0);
+    }
+
+    /// <summary>查完文字、还没按下时弹出了购买窗口：要再查一次，不能点下去</summary>
+    [Fact]
+    public async Task ClickUi_ShouldRecheckWhenScreenChanges()
+    {
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu) };
+        byte level = 0;
+        game.DetailSource = () => Enumerable.Repeat(level, ActionTools.DetailWidth * ActionTools.DetailHeight).ToArray();
+        game.TextsRead = () =>
+        {
+            level = 200;
+            game.Texts.Add(new ScreenText("购买", 480, 490, 520, 510));
+        };
+        var exception = await Assert.ThrowsAsync<GameActionRejectedException>(() => Run(game, new GameAction { Kind = "click_ui", X = 500, Y = 500 }));
+        Assert.Equal("needs_user", exception.Code);
+        Assert.Empty(game.Pressed);
+    }
+
     /// <summary>菜单里的“强化”“突破”等按钮绑着 F 等键，按键也不能绕过拦截；大世界和对话照常</summary>
     [Theory]
     [InlineData("interact", "menu", "强化", true)]
@@ -56,15 +140,16 @@ public sealed class ActionSafetyTests
     }
 
     [Theory]
-    [InlineData("click_ui")]
-    [InlineData("scroll")]
-    [InlineData("attack")]
-    public async Task CoveredGame_ShouldNotReceiveMouse(string kind)
+    [InlineData("click_ui", true, "covered")]
+    [InlineData("scroll", true, "covered")]
+    [InlineData("attack", true, "covered")]
+    [InlineData("click_ui", false, "cursor_locked")]
+    public async Task CoveredGame_ShouldNotReceiveMouse(string kind, bool isCursorVisible, string code)
     {
-        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu), IsCursorOnGame = false };
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu), IsCursorOnGame = false, CursorVisible = isCursorVisible };
         var exception = await Assert.ThrowsAsync<GameActionRejectedException>(
             () => Run(game, new GameAction { Kind = kind, X = 500, Y = 480, Direction = "down" }));
-        Assert.Equal("covered", exception.Code);
+        Assert.Equal(code, exception.Code);
         Assert.Empty(game.Pressed);
         Assert.Empty(game.Scrolls);
     }
@@ -173,6 +258,9 @@ public sealed class ActionSafetyTests
     [InlineData("确认", "是否传送到此处", false)]
     [InlineData("传送", "原石", false)] // 别处的无关文字不影响普通按钮
     [InlineData("强 化", "", true)]
+    [InlineData("使用", "脆弱树脂", true)] // 背包里选中树脂
+    [InlineData("Utiliser", "Résine fragile", true)]
+    [InlineData("使用", "可用于合成其他料理", false)]
     public void ClickSafety_ShouldJudgeByContext(string button, string elsewhere, bool isBlocked)
     {
         List<ScreenText> texts = [new(button, 600, 700, 700, 730), new(elsewhere, 400, 400, 600, 430)];

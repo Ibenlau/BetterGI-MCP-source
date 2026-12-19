@@ -113,7 +113,7 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
         _aiProgress = progress;
         return Start(AiScriptKind, Task.Run(() => work(progress)), run => WithProgress(run, progress) with
         {
-            Results = [new ControlRunResult(name, progress.Completed ? "succeeded" : "failed")],
+            Results = [new ControlRunResult(name, progress.Completed ? "succeeded" : progress.StopReason == ActionStopReasons.Handoff ? "handoff" : "failed")],
             // 任务的手动取消标记可能是以前留下的，以脚本自己的停止原因为准
             Cancelled = progress.StopReason is ActionStopReasons.Released or ActionStopReasons.UserStop,
             Notes = notes.Count > 0 ? notes : null
@@ -129,6 +129,7 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
         return run with
         {
             StopReason = progress.StopReason,
+            ResumeFrom = run.Running ? null : progress.ResumeFrom,
             CurrentStep = progress.Current,
             Steps = steps,
             UnrecordedSteps = unrecorded > 0 ? unrecorded : null,

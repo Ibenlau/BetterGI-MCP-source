@@ -85,6 +85,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             Subscription = _routeSubscriber.Current,
             GameAttached = TaskContext.Instance().IsInitialized,
             ActionsAllowed = _permission.IsAllowed,
+            FullAccess = FullAccess.Instance.Read(),
             HeldKeys = ToNames(_runningExecutor?.HeldKeys)
         };
     }
@@ -216,7 +217,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
     {
         if (request.AiScript is { } aiScript)
         {
-            return RunAiScriptAsync(aiScript, cancellationToken);
+            return RunAiScriptAsync(aiScript, request.FromStep ?? 1, cancellationToken);
         }
 
         return StartRunAsync(() =>

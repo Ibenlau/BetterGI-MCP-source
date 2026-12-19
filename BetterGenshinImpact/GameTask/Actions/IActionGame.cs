@@ -23,6 +23,9 @@ internal interface IActionGame
     /// <returns>停止原因，见 <see cref="ActionStopReasons"/>；可以继续时为 null</returns>
     string? GetStopReason();
 
+    /// <summary>用户是否打开了完全访问模式。打开后不再查点击会不会消耗资源</summary>
+    bool IsFullAccess { get; }
+
     /// <summary>游戏动作对应的按键，由用户的键位决定。没有绑定按键时返回 null</summary>
     User32.VK? GetKey(GIActions action);
 
@@ -42,6 +45,9 @@ internal interface IActionGame
     /// <summary>光标现在指着画面上的哪一点（0–1000）。下面不是游戏窗口时返回 null</summary>
     (int X, int Y)? GetCursor();
 
+    /// <summary>光标有没有显示出来。操控角色时游戏会把它藏起来，打开界面、弹出窗口时才显示</summary>
+    bool IsCursorVisible();
+
     /// <summary>在光标所在处滚动滚轮，单位为格，向上为正</summary>
     void Scroll(int clicks);
 
@@ -53,6 +59,9 @@ internal interface IActionGame
 
     /// <summary>识别整张画面上的文字</summary>
     IReadOnlyList<ScreenText> ReadTexts();
+
+    /// <summary>在画面的一块区域里找识别图</summary>
+    ImageMatch FindImage(Mat image, FrameArea area);
 
     /// <summary>右上角有没有时钟页那种白色关闭按钮</summary>
     bool HasCloseButton();
@@ -76,6 +85,11 @@ internal interface IActionGame
 
     /// <summary>传送到符合说法的传送点中最近的一个</summary>
     Task<TeleportResult> TeleportAsync(string to, CancellationToken cancellationToken);
+
+    /// <summary>跑一条路线，没走完时抛出异常</summary>
+    /// <param name="file">路线文件的完整路径</param>
+    /// <param name="cancellationToken">取消令牌</param>
+    Task FollowPathAsync(string file, CancellationToken cancellationToken);
 
     /// <summary>某一帧当时的界面，太旧或不存在时返回 null</summary>
     string? GetFrameScene(long frameId);

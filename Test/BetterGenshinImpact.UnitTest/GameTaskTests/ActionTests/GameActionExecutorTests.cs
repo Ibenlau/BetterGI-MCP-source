@@ -254,6 +254,21 @@ public sealed class GameActionExecutorTests
         Assert.Equal(false, (await Run(game, new GameAction { Kind = "interact" })).Details["changed"]);
     }
 
+    /// <summary>两株相同的植物采走一株，画面一直在动也看得出：提示少了一条，交互键会挪位置</summary>
+    [Theory]
+    [InlineData(498, true)]
+    [InlineData(470, null)]
+    public async Task Interact_ShouldNoticePromptListShrink(int yAfter, bool? changed)
+    {
+        var level = 0;
+        var game = new FakeActionGame { ThumbnailSource = () => Enumerable.Repeat((byte)(level++ % 2 * 50), 64 * 36).ToArray() };
+        game.State = () => new FrameState
+        {
+            Scene = FrameScenes.World, InteractPrompt = "胡萝卜", InteractPromptY = game.Pressed.Count > 0 ? yAfter : 465
+        };
+        Assert.Equal(changed, (await Run(game, new GameAction { Kind = "interact" })).Details["changed"]);
+    }
+
     /// <summary>打开背包时先是认不出的过渡画面，要等认稳了再截图</summary>
     [Fact]
     public async Task Open_ShouldWaitForStableScene()

@@ -100,6 +100,9 @@ internal sealed class ControlStatus
     /// <summary>用户是否允许操控角色。急停后为 false，只有用户能在首页重新打开</summary>
     public bool ActionsAllowed { get; init; }
 
+    /// <summary>用户是否打开了完全访问模式。只能看，控制口不能改</summary>
+    public bool FullAccess { get; init; }
+
     /// <summary>动作正按住的键</summary>
     public IReadOnlyList<string> HeldKeys { get; init; } = [];
 }
@@ -159,51 +162,11 @@ internal sealed class ControlProjectRunRequest
     /// <summary>脚本设置，只能用脚本自己声明过的。没给的用默认值</summary>
     public JObject? Settings { get; init; }
 
-    /// <summary>要运行的 AI 脚本，User\McpScripts 下的文件名，不带扩展名</summary>
+    /// <summary>要运行的 AI 脚本，User\McpScripts 下的文件名（不带扩展名）或文件夹名</summary>
     public string? AiScript { get; init; }
-}
 
-/// <summary>
-/// AI 脚本：模型看过画面后写下的一串动作，存在 User\McpScripts\名称.json。
-/// 保存和运行前都在控制口检查，所以手改过的文件也照样受红线约束
-/// </summary>
-internal sealed record ControlAiScript
-{
-    /// <summary>文件格式</summary>
-    public string Format { get; init; } = ControlInput.AiScriptFormat;
-
-    /// <summary>名称，也是文件名</summary>
-    public string? Name { get; init; }
-
-    /// <summary>做什么用、在哪里用、开始前要站在哪里</summary>
-    public string? Description { get; init; }
-
-    /// <summary>由谁写的。控制口保存的一律是 ai</summary>
-    public string GeneratedBy { get; init; } = "ai";
-
-    /// <summary>保存时间</summary>
-    public DateTimeOffset? SavedAt { get; init; }
-
-    /// <summary>各个步骤</summary>
-    public IReadOnlyList<GameAction>? Steps { get; init; }
-}
-
-/// <summary>
-/// 保存 AI 脚本的结果
-/// </summary>
-/// <param name="Name">名称</param>
-/// <param name="Replaced">是否覆盖了同名的旧脚本</param>
-/// <param name="Steps">顶层步数</param>
-/// <param name="Notes">检查时调整过的地方</param>
-internal sealed record ControlAiScriptSaved(string Name, bool Replaced, int Steps, IReadOnlyList<string>? Notes);
-
-/// <summary>
-/// 取 AI 脚本截图的参数
-/// </summary>
-internal sealed class ControlAiScriptSnapRequest
-{
-    /// <summary>截图编号，从 0 开始</summary>
-    public int Index { get; init; }
+    /// <summary>AI 脚本从第几步开始，不给时从头。用来在交接或失败之后接着跑</summary>
+    public int? FromStep { get; init; }
 }
 
 /// <summary>
@@ -246,6 +209,9 @@ internal sealed record ControlRun
 
     /// <summary>AI 脚本：提前停下的原因，见 ActionStopReasons</summary>
     public string? StopReason { get; init; }
+
+    /// <summary>AI 脚本：没做完时，从顶层第几步接着跑</summary>
+    public int? ResumeFrom { get; init; }
 
     /// <summary>AI 脚本：正在做的一步</summary>
     public string? CurrentStep { get; init; }
@@ -294,7 +260,7 @@ internal sealed record ControlSubscription
 /// 一条路线或一个脚本的结果
 /// </summary>
 /// <param name="Name">请求里给的路径或名称</param>
-/// <param name="Status">succeeded 走完全程或脚本没有报错，failed 中途失败，not_run 没有轮到</param>
+/// <param name="Status">succeeded 走完全程或脚本没有报错，failed 中途失败，handoff AI 脚本停下来等交接，not_run 没有轮到</param>
 internal sealed record ControlRunResult(string Name, string Status);
 
 /// <summary>

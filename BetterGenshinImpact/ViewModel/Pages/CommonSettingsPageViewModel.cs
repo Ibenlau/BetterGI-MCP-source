@@ -397,6 +397,14 @@ public partial class CommonSettingsPageViewModel : ViewModel
     }
 
 
+    /// <summary>
+    /// 反馈入口只在增强版的发布包里显示
+    /// </summary>
+    public bool ShowForkFeedback => ForkUpdateSource.IsEnabled;
+
+    [RelayCommand]
+    private void OpenForkFeedback() => ForkFeedback.Open();
+
     [RelayCommand]
     private async Task CheckUpdateAsync()
     {

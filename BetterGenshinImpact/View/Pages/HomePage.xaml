@@ -74,6 +74,14 @@
 
 
 
+        <!--  完全访问模式的提醒：只有用户打开了才出现  -->
+        <ui:InfoBar Margin="0,12,0,0"
+                    IsClosable="False"
+                    IsOpen="True"
+                    Message="{i18n:T 完全访问模式已开启：AI 可以点击祈愿、购买、消耗和分解等任何按钮。要关闭，在左侧“MCP”页点“打开设置窗口”}"
+                    Severity="Error"
+                    Visibility="{Binding FullAccess.IsEnabled, Converter={StaticResource BooleanToVisibilityConverter}}" />
+
         <!--  MCP 操控开关：只有 MCP 操控过角色之后才出现  -->
         <ui:CardControl Margin="0,12,0,0"
                         Icon="{ui:SymbolIcon Bot24}"

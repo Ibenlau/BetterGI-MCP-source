@@ -5,7 +5,8 @@ using System.Text.RegularExpressions;
 namespace BetterGenshinImpact.GameTask.Actions;
 
 /// <summary>
-/// 拦下会消耗资源或影响账号的点击，交给用户自己点。宁可多拦，不可漏拦
+/// 拦下会消耗资源或影响账号的点击，交给用户自己点。宁可多拦，不可漏拦。
+/// 用户打开完全访问模式后不查，见 <see cref="FullAccess"/>
 /// </summary>
 internal static class ClickSafety
 {
@@ -18,12 +19,22 @@ internal static class ClickSafety
     /// <summary>按下去就会生效的按钮，它们自己不说明后果，要看整个界面</summary>
     private static readonly string[] ConfirmWords = [.. ClickSafetyWords.ConfirmCjk, .. ClickSafetyWords.ConfirmLatin];
 
+    /// <summary>背包里使用道具的按钮，选中的是树脂时也算消耗。只看树脂，普通道具的说明里常有“合成”“强化”</summary>
+    private static readonly string[] UseWords = ["使用", "使う", "use", "utiliser", "usa"];
+
+    private static readonly string[] ResinWords = ["树脂", "樹脂", "resin", "resine", "resines", "resina"];
+
     /// <summary>“拥有的摩拉/需要的摩拉”，例如 13451246/120000</summary>
     private static readonly Regex MoraCost = new(@"(\d{4,9})/(\d{4,9})$", RegexOptions.Compiled);
 
     /// <summary>点击涉及消耗资源或影响账号的内容时拒绝</summary>
     internal static void EnsureAllowed(IActionGame game, int x, int y)
     {
+        if (game.IsFullAccess)
+        {
+            return;
+        }
+
         if (FindBlockedWord(game.ReadTexts(), x, y) is { } word)
         {
             throw new GameActionRejectedException("needs_user", $"这里涉及“{word}”，可能消耗资源或影响账号，动作没有执行。请让用户自己点。");
@@ -36,6 +47,11 @@ internal static class ClickSafety
     /// </summary>
     internal static void EnsureKeyAllowed(IActionGame game)
     {
+        if (game.IsFullAccess)
+        {
+            return;
+        }
+
         if (game.ReadTexts().Select(t => ScreenWords.Find(t.Text, BlockedWords)).FirstOrDefault(word => word is not null) is { } word)
         {
             throw new GameActionRejectedException("needs_user", $"这个界面上有“{word}”，按键可能正好触发它，动作没有执行。要点别的按钮请用 click_ui，要关掉界面请用 back；确实要做这件事，请让用户自己来。");
@@ -43,9 +59,12 @@ internal static class ClickSafety
     }
 
     /// <summary>光标没到位，或下面不是游戏窗口，点下去会点到别处</summary>
-    internal static GameActionRejectedException Covered()
+    internal static GameActionRejectedException Covered(IActionGame game)
     {
-        return new GameActionRejectedException("covered", "光标移不到这个位置，动作没有执行。可能是正在操控角色，鼠标被游戏锁住了，先看画面确认；也可能是被别的窗口挡住或在屏幕外，要请用户把游戏窗口完整露出来。");
+        // 操控角色时游戏藏起光标并锁住鼠标，不是窗口被挡
+        return game.IsCursorVisible()
+            ? new GameActionRejectedException("covered", "光标移不到这个位置，动作没有执行。游戏窗口可能被别的窗口挡住，或有一部分在屏幕外，要请用户把它完整露出来。")
+            : new GameActionRejectedException("cursor_locked", "现在没有光标，动作没有执行。多半是正在操控角色，鼠标被游戏锁住了，先看画面确认，打开界面后再点。");
     }
 
     /// <summary>
@@ -74,7 +93,10 @@ internal static class ClickSafety
             ? texts
             : near.Concat(texts.Where(t => t.Left < 300 && t.Bottom < 110)).ToList();
         return related.Select(t => ScreenWords.Find(t.Text, BlockedWords)).FirstOrDefault(word => word is not null)
-               ?? (isConfirming && texts.Any(t => IsMoraCost(t.Text)) ? "摩拉" : null);
+               ?? (isConfirming && texts.Any(t => IsMoraCost(t.Text)) ? "摩拉" : null)
+               ?? (near.Any(t => ScreenWords.IsButton(t.Text, UseWords))
+                   ? texts.Select(t => ScreenWords.Find(t.Text, ResinWords)).FirstOrDefault(word => word is not null)
+                   : null);
     }
 
     private static bool IsSameLabel(ScreenText a, ScreenText b) =>

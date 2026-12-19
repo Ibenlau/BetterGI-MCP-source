@@ -39,7 +39,7 @@ internal static class ActionTools
         guard.Send(() => isOnGame = game.MoveCursor(x, y));
         if (!isOnGame)
         {
-            throw ClickSafety.Covered();
+            throw ClickSafety.Covered(game);
         }
 
         await guard.DelayAsync(TimeSpan.FromMilliseconds(80)).ConfigureAwait(false);

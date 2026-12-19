@@ -11,9 +11,11 @@ namespace BetterGenshinImpact.Service.Control;
 /// <summary>
 /// 分派控制口请求
 /// </summary>
-internal sealed class ControlRequestHandler(IControlTarget target, ILogger logger)
+internal sealed class ControlRequestHandler(IControlTarget target, ILogger logger, ControlActivity? activity = null)
 {
     private static readonly TimeSpan CancelTimeout = TimeSpan.FromSeconds(10);
+
+    private readonly ControlActivity _activity = activity ?? ControlActivity.Instance;
 
     private volatile bool _shutdownAccepted;
 
@@ -43,6 +45,7 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
                 throw new ControlException("shutting_down", "BetterGI 正在退出。");
             }
 
+            _activity.Mark(request.Operation);
             switch (request.Operation)
             {
                 case ControlOperations.Status:
@@ -75,8 +78,8 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
                     return Ok(run);
 
                 case ControlOperations.AiScriptSave:
-                    var (script, notes) = ControlInput.ReadAiScriptSave(request.Data);
-                    var saved = target.SaveAiScript(script, notes);
+                    var (script, parts) = ControlInput.ReadAiScriptSave(request.Data);
+                    var saved = await target.SaveAiScriptAsync(script, parts, cancellationToken).ConfigureAwait(false);
                     logger.LogInformation("控制口：保存 AI 脚本 {Name}，共 {Steps} 步，来自进程 {ProcessId}", saved.Name, saved.Steps, clientProcessId);
                     return Ok(saved);
 

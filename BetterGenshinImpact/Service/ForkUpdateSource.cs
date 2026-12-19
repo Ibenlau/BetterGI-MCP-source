@@ -1,5 +1,7 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -39,6 +41,12 @@ internal static class ForkUpdateSource
     private const string ReleasePage = $"https://github.com/{Repository}/releases/latest";
 
     /// <summary>
+    /// 增强版自己的更新程序。不能沿用上游的 BetterGI.update.exe：
+    /// 用户把增强版盖在官方版上时，文件夹里留着同名的官方更新程序，拉起它会换回官方版
+    /// </summary>
+    internal const string UpdaterName = "BetterGI-MCP.update.exe";
+
+    /// <summary>
     /// 当前程序是否为增强版的发布包
     /// </summary>
     internal static bool IsEnabled { get; } =
@@ -49,7 +57,7 @@ internal static class ForkUpdateSource
 #endif
 
     /// <summary>
-    /// 检查更新。有新版时只用浏览器打开下载地址，由用户自己解压替换
+    /// 检查更新。有新版时拉起更新程序；没带更新程序或拉不起来，就用浏览器打开下载地址，由用户自己装
     /// </summary>
     internal static async Task CheckAsync(UpdateOption option, AllConfig config)
     {
@@ -81,17 +89,48 @@ internal static class ForkUpdateSource
             return;
         }
 
+        var updater = Global.Absolute(UpdaterName);
+        var question = File.Exists(updater)
+            ? I18nService.Instance.Translate("增强版有新版本 {0}，现在更新吗？BetterGI 会先退出，你的配置会保留。\n选“否”不再提醒这个版本，选“取消”下次再说。")
+            : I18nService.Instance.Translate("增强版有新版本 {0}，是否去下载？\n选“否”不再提醒这个版本，选“取消”下次再说。");
         var answer = await ThemedMessageBox.QuestionAsync(
-            string.Format(I18nService.Instance.Translate("增强版有新版本 {0}，是否去下载？\n选“否”不再提醒这个版本，选“取消”下次再说。"), release.Version),
+            string.Format(question, release.Version),
             I18nService.Instance.Translate("发现新版本"),
             MessageBoxButton.YesNoCancel);
         if (answer == MessageBoxResult.Yes)
         {
+            if (TryStartUpdater(updater))
+            {
+                Application.Current.Shutdown();
+                return;
+            }
+
             Process.Start(new ProcessStartInfo(release.DownloadUrl) { UseShellExecute = true });
         }
         else if (answer == MessageBoxResult.No)
         {
             config.NotShowNewVersionNoticeEndVersion = release.Version;
+        }
+    }
+
+    /// <summary>
+    /// 拉起更新程序，参数和上游一致。没有这个文件或系统不让启动时返回 false
+    /// </summary>
+    internal static bool TryStartUpdater(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var process = Process.Start(path, "-I");
+            return true;
+        }
+        catch (Win32Exception)
+        {
+            return false;
         }
     }
 

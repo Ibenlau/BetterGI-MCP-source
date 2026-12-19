@@ -39,6 +39,7 @@ public sealed class ControlService(
             }
         };
 
+        FullAccess.Instance.Watch();
         _serverTask = Task.Run(() => RunServerAsync(_lifetimeCancellationTokenSource.Token), CancellationToken.None);
         return Task.CompletedTask;
     }
@@ -50,11 +51,16 @@ public sealed class ControlService(
         {
             var handler = new ControlRequestHandler(new BetterGiControlTarget(serviceProvider, logger), logger);
             var server = new ControlPipeServer(InstancePipeNames.ControlForCurrentUser(), handler.HandleAsync, logger);
+            ControlActivity.Instance.IsReady = true;
             await server.RunAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
             logger.LogWarning(exception, "控制口出错，MCP 暂时无法控制 BetterGI，其他功能不受影响");
+        }
+        finally
+        {
+            ControlActivity.Instance.IsReady = false;
         }
     }
 

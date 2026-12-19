@@ -18,6 +18,10 @@ internal sealed class FrameState
     [JsonProperty(NullValueHandling = NullValueHandling.Include)]
     public string? InteractPrompt { get; init; }
 
+    /// <summary>交互键的纵向位置，占画面高度的千分比。并列的提示多一条少一条，它就会挪动。没有交互键时为 null</summary>
+    [JsonIgnore]
+    public int? InteractPromptY { get; init; }
+
     /// <summary>出战角色的编号（1–4）</summary>
     [JsonProperty(NullValueHandling = NullValueHandling.Include)]
     public int? ActiveCharacter { get; init; }

@@ -68,13 +68,13 @@ internal sealed class UiActions(IActionGame game)
         {
             await guard.DelayAsync(TimeSpan.FromMilliseconds(200)).ConfigureAwait(false);
             after = game.ReadState();
-            changed = after.Scene != before.Scene || after.InteractPrompt != before.InteractPrompt;
+            changed = after.Scene != before.Scene || IsPromptChanged(before, after);
             // 拾取的动作和提示一闪而过，所以每次都看
             isImageChanged |= isPlaying && !changed && ActionTools.IsDifferent(beforeImage, game.ReadThumbnail());
         }
 
         outcome.Details["promptAfter"] = after.InteractPrompt;
-        // 对话推进一句、采走两株相同植物中的一株时，界面类别和提示都不变，只能比较画面
+        // 对话推进一句时，界面类别和提示都不变，只能比较画面
         isImageChanged |= before.Scene == FrameScenes.Dialog && ActionTools.IsDifferent(beforeImage, game.ReadThumbnail());
         // 画面本来就在动时，变化说明不了什么，如实说看不出
         outcome.Details["changed"] = !changed && isImageChanged && isMoving ? null : changed || isImageChanged;
@@ -82,14 +82,20 @@ internal sealed class UiActions(IActionGame game)
 
     internal async Task ClickUiAsync(int x, int y, ActionGuard guard, GameActionOutcome outcome)
     {
-        ClickSafety.EnsureAllowed(game, x, y);
         await game.PointAtAsync(x, y, guard).ConfigureAwait(false);
         // 光标移上去按钮可能变亮，所以移好之后再取对比用的画面。隔半秒再取一张，
         // 两张合起来就是画面自己会变的范围：雾在飘、特效在闪、棋子在动都在里面。
         // 点完 0.5 秒和 1 秒各看一次，两次都在的才算：点击的波纹、一闪而过的烟雾不算
         var first = game.ReadDetailThumbnail();
         await guard.DelayAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+        // 到按下前才查文字，免得查完以后又弹出别的窗口。查的这一会儿里画面大变了，就再查一次
+        ClickSafety.EnsureAllowed(game, x, y);
         var before = game.ReadDetailThumbnail();
+        if (ActionTools.IsDifferent(first, before))
+        {
+            ClickSafety.EnsureAllowed(game, x, y);
+        }
+
         await guard.PressAsync(User32.VK.VK_LBUTTON, ActionTools.TapDuration).ConfigureAwait(false);
         await guard.DelayAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
         var middle = game.ReadDetailThumbnail();
@@ -160,11 +166,17 @@ internal sealed class UiActions(IActionGame game)
         }
 
         await guard.DelayAsync(TimeSpan.FromMilliseconds(200)).ConfigureAwait(false);
-        var after = game.ReadState().InteractPrompt;
+        var after = game.ReadState();
         outcome.Details["prompt"] = before.InteractPrompt;
-        outcome.Details["promptAfter"] = after;
-        outcome.Details["changed"] = after != before.InteractPrompt;
+        outcome.Details["promptAfter"] = after.InteractPrompt;
+        outcome.Details["changed"] = IsPromptChanged(before, after);
     }
+
+    /// <summary>
+    /// 选中的提示变了没有。两株相同的植物采走一株、在两条相同的提示之间切换时文字不变，但交互键会挪半行以上（约 35）
+    /// </summary>
+    private static bool IsPromptChanged(FrameState before, FrameState after) =>
+        after.InteractPrompt != before.InteractPrompt || Math.Abs((after.InteractPromptY ?? 0) - (before.InteractPromptY ?? 0)) > 15;
 
     /// <summary>按一个会切换界面的键，等界面变化并稳定下来，免得截到过渡画面</summary>
     internal async Task ChangeSceneAsync(User32.VK key, FrameState before, ActionGuard guard, GameActionOutcome outcome)

@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.Service.Control;
 using Newtonsoft.Json.Linq;
 
@@ -16,7 +17,10 @@ public sealed class AiScriptInputTests : IDisposable
         }
     }
 
-    private static (ControlAiScript Script, IReadOnlyList<string> Notes) Read(string json) => ControlInput.ReadAiScriptSave(JToken.Parse(json));
+    private static (ControlAiScript Script, IReadOnlyList<string> Notes) Read(string json) =>
+        ControlInput.CheckAiScript(Raw(json), new AiScriptAssets());
+
+    private static ControlAiScript Raw(string json) => ControlInput.ReadAiScriptSave(JToken.Parse(json)).Script;
 
     [Fact]
     public void Save_ShouldNormalizeAndExplain()
@@ -43,7 +47,12 @@ public sealed class AiScriptInputTests : IDisposable
     [Theory]
     [InlineData("""{"name":"a","steps":[]}""", "至少")]
     [InlineData("""{"name":"a","steps":[{"kind":"press_key","key":"F4"}]}""", "只能是")]
-    [InlineData("""{"name":"a","steps":[{"kind":"teleport","to":"statue"}]}""", "只能是")]
+    [InlineData("""{"name":"a","steps":[{"kind":"look_around"}]}""", "只能是")]
+    [InlineData("""{"name":"a","steps":[{"kind":"press","key":"F12"}]}""", "一个字母或数字")]
+    [InlineData("""{"name":"a","steps":[{"kind":"press","key":"enter"}]}""", "一个字母或数字")]
+    [InlineData("""{"name":"a","steps":[{"kind":"path","file":"去雪山"}]}""", "没有附带路线")]
+    [InlineData("""{"name":"a","steps":[{"kind":"handoff"}]}""", "message")]
+    [InlineData("""{"name":"a","steps":[{"kind":"repeat","times":2,"steps":[{"kind":"handoff","message":"解谜"}]}]}""", "最外层")]
     [InlineData("""{"name":"a","steps":[{"kind":"sequence","steps":[{"kind":"jump"}]}]}""", "只能是")]
     [InlineData("""{"name":"a","steps":[{"kind":"hold","key":"attack","seconds":1}]}""", "key")]
     [InlineData("""{"name":"a","steps":[{"kind":"hold","key":"forward"}]}""", "seconds")]
@@ -73,11 +82,11 @@ public sealed class AiScriptInputTests : IDisposable
     public void Store_ShouldRoundTripAndOverwrite()
     {
         var store = new AiScriptStore(_folder);
-        var (script, notes) = Read("""{"name":"赛道一","steps":[{"kind":"hold","key":"forward","seconds":3},{"kind":"wait_for","until":{"prompt":""},"seconds":5}]}""");
+        var script = Raw("""{"name":"赛道一","steps":[{"kind":"hold","key":"forward","seconds":3},{"kind":"wait_for","until":{"prompt":""},"seconds":5}]}""");
 
-        Assert.False(store.Save(script, notes).Replaced);
-        Assert.True(store.Save(script, notes).Replaced);
-        var (loaded, loadNotes) = store.Load("赛道一");
+        Assert.False(store.Save(script).Replaced);
+        Assert.True(store.Save(script).Replaced);
+        var (loaded, loadNotes, _) = store.Load("赛道一");
 
         Assert.Empty(loadNotes);
         Assert.Equal("赛道一", loaded.Name);
@@ -95,7 +104,7 @@ public sealed class AiScriptInputTests : IDisposable
         var store = new AiScriptStore(_folder);
         Directory.CreateDirectory(_folder);
         File.WriteAllText(Path.Combine(_folder, "改过.json"),
-            """{"format":"bettergi-ai-script/1","name":"改过","steps":[{"kind":"teleport","to":"statue"}]}""");
+            """{"format":"bettergi-ai-script/1","name":"改过","steps":[{"kind":"look_around"}]}""");
 
         Assert.Equal("script_invalid", Assert.Throws<ControlException>(() => store.Load("改过")).Code);
         Assert.Equal("script_not_found", Assert.Throws<ControlException>(() => store.Load("没有")).Code);

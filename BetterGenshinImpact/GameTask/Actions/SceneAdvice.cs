@@ -64,8 +64,12 @@ internal static class SceneAdvice
                 yield return "看起来没有在攀爬，松手可能没有作用。";
                 break;
 
-            // 传送会自己回到主界面再打开地图
-            case GameActionKinds.Teleport when state.Scene is FrameScenes.Map or FrameScenes.Menu:
+            // 小游戏的界面里常用
+            case GameActionKinds.Press:
+                break;
+
+            // 传送会自己回到主界面再打开地图，路线多半也从传送开始
+            case GameActionKinds.Teleport or GameActionKinds.Path when state.Scene is FrameScenes.Map or FrameScenes.Menu:
                 break;
 
             case GameActionKinds.SetTime when state.Scene != FrameScenes.World:

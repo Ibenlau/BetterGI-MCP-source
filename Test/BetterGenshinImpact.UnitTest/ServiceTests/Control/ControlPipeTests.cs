@@ -5,6 +5,7 @@ using System.Text;
 using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.Observation;
 using BetterGenshinImpact.Service.Control;
+using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.UnitTest.GameTaskTests.ActionTests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
@@ -34,6 +35,19 @@ public sealed class ControlPipeTests : IAsyncDisposable
         await _cancellation.CancelAsync();
         await _serverTask.WaitAsync(TimeSpan.FromSeconds(5));
         _cancellation.Dispose();
+    }
+
+    [Fact]
+    public async Task Handle_ShouldCountOnlyWhatAiDoes()
+    {
+        var activity = new ControlActivity();
+        var handler = new ControlRequestHandler(_target, NullLogger.Instance, activity);
+
+        await handler.HandleAsync(InstanceIpcEnvelope.Request(ControlOperations.Status), null, default, default);
+        Assert.Null(activity.LastUsedAt);
+
+        await handler.HandleAsync(InstanceIpcEnvelope.Request(ControlOperations.Release), null, default, default);
+        Assert.NotNull(activity.LastUsedAt);
     }
 
     [Fact]
@@ -163,7 +177,10 @@ public sealed class ControlPipeTests : IAsyncDisposable
     [InlineData("project.run", """{"routes":["a.json"],"script":"b"}""", "invalid_request")]
     [InlineData("project.run", """{"script":"b","settings":[1]}""", "invalid_request")]
     [InlineData("project.run", """{"script":"b","aiScript":"c"}""", "invalid_request")]
-    [InlineData("aiscript.save", """{"name":"a","steps":[{"kind":"teleport","to":"statue"}]}""", "invalid_request")]
+    [InlineData("aiscript.save", """{"name":"a","steps":[{"kind":"look_around"}]}""", "invalid_request")]
+    [InlineData("project.run", """{"script":"b","fromStep":2}""", "invalid_request")]
+    [InlineData("act", """{"kind":"press","key":"a"}""", "invalid_request")]
+    [InlineData("act", """{"kind":"path","file":"a"}""", "invalid_request")]
     [InlineData("aiscript.snap", """{"index":-1}""", "invalid_request")]
     [InlineData("inventory.count", """{"names":[]}""", "invalid_request")]
     [InlineData("group.run", null, "invalid_request")]

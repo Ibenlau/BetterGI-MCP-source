@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
+using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.Service.Instance;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -8,59 +11,168 @@ using Newtonsoft.Json.Linq;
 namespace BetterGenshinImpact.Service.Control;
 
 /// <summary>
-/// AI 脚本的存取。一个脚本一个文件，放在 User\McpScripts，与用户的路线和 JS 脚本分开
+/// AI 脚本的存取，放在 User\McpScripts，与用户的路线和 JS 脚本分开。
+/// 单个脚本是一个文件；带自定义指令、路线或识别图的是一个文件夹，见 <see cref="AiScriptPackage"/>
 /// </summary>
 /// <param name="folder">存放的文件夹</param>
 internal sealed class AiScriptStore(string folder)
 {
-    /// <summary>保存。同名的旧脚本会被覆盖，便于改了再跑</summary>
-    internal ControlAiScriptSaved Save(ControlAiScript script, IReadOnlyList<string> notes)
+    /// <summary>
+    /// 检查并保存。同名的旧脚本会被覆盖，便于改了再跑；同名的是脚本包时只换主流程和这次给的文件，其余不动
+    /// </summary>
+    /// <param name="script">还没检查过的脚本</param>
+    /// <param name="files">一起保存的文件，给了就存成脚本包</param>
+    internal ControlAiScriptSaved Save(ControlAiScript script, AiScriptFiles? files = null)
     {
-        var path = GetPath(script.Name!);
-        var replaced = File.Exists(path);
-        Directory.CreateDirectory(folder);
-        var json = JObject.FromObject(script with { SavedAt = DateTimeOffset.Now }, InstanceIpcProtocol.Serializer).ToString(Formatting.Indented);
-        // 先写临时文件再替换，写到一半出错也不会留下坏文件
-        var temporary = path + ".tmp";
-        File.WriteAllText(temporary, json);
-        File.Move(temporary, path, true);
-        return new ControlAiScriptSaved(script.Name!, replaced, script.Steps!.Count, notes.Count > 0 ? notes : null);
+        var name = ControlInput.CheckAiScriptName(script.Name);
+        var (file, package) = (GetFile(name), GetPackage(name));
+        var process = Path.Combine(package, AiScriptPackage.ProcessFile);
+        var replaced = File.Exists(file) || File.Exists(process);
+        var isPackage = files is not null || Directory.Exists(package);
+        using var assets = Directory.Exists(package) ? AiScriptPackage.Read(package) : new AiScriptAssets();
+        files?.AddTo(assets, package);
+        var (checkedScript, notes) = ControlInput.CheckAiScript(script, assets);
+
+        // 全部检查过才写；主流程最后写，写到一半出错时旧的主流程还在
+        files?.Write(folder, package);
+        var json = JObject.FromObject(checkedScript with { SavedAt = DateTimeOffset.Now }, InstanceIpcProtocol.Serializer).ToString(Formatting.Indented);
+        WriteFile(folder, isPackage ? process : file, Encoding.UTF8.GetBytes(json));
+        if (isPackage)
+        {
+            File.Delete(file);
+        }
+
+        return new ControlAiScriptSaved(name, replaced, checkedScript.Steps!.Count, notes.Count > 0 ? notes : null)
+        {
+            Commands = isPackage ? assets.Commands.Keys.ToList() : null,
+            Paths = isPackage ? assets.Paths.Keys.ToList() : null,
+            Images = isPackage ? assets.Images.Keys.ToList() : null
+        };
     }
 
-    /// <summary>读取并重新检查。文件可能被手改过，所以和保存时一样查一遍</summary>
-    internal (ControlAiScript Script, IReadOnlyList<string> Notes) Load(string name)
+    /// <summary>读取并重新检查。文件可能被手改过，或是别人给的，所以和保存时一样查一遍</summary>
+    /// <returns>可以直接执行的脚本、调整说明，以及附带内容，由调用方释放</returns>
+    internal (ControlAiScript Script, IReadOnlyList<string> Notes, AiScriptAssets Assets) Load(string name)
     {
-        var path = GetPath(ControlInput.CheckAiScriptName(name));
-        if (!File.Exists(path))
-        {
-            throw new ControlException("script_not_found", $"没有这个 AI 脚本：{name}");
-        }
-
-        ControlAiScript? script;
+        name = ControlInput.CheckAiScriptName(name);
+        var (path, package) = (GetFile(name), GetPackage(name));
+        AiScriptAssets? assets = null;
         try
         {
-            script = JToken.Parse(File.ReadAllText(path)).ToObject<ControlAiScript>(InstanceIpcProtocol.Serializer);
-        }
-        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
-        {
-            throw new ControlException("script_invalid", $"AI 脚本读取失败：{exception.Message}");
-        }
+            if (Directory.Exists(package))
+            {
+                assets = AiScriptPackage.Read(package);
+                path = Path.Combine(package, AiScriptPackage.ProcessFile);
+            }
 
-        if (script is null)
-        {
-            throw new ControlException("script_invalid", "AI 脚本是空的。");
-        }
+            if (!File.Exists(path))
+            {
+                throw new ControlException("script_not_found", assets is null ? $"没有这个 AI 脚本：{name}" : $"脚本包“{name}”里没有 {AiScriptPackage.ProcessFile}。");
+            }
 
-        try
-        {
+            var script = JToken.Parse(File.ReadAllText(path)).ToObject<ControlAiScript>(InstanceIpcProtocol.Serializer)
+                         ?? throw new ControlException("script_invalid", "AI 脚本是空的。");
+            assets ??= new AiScriptAssets();
             // 文件名为准，文件里的名称可能和文件名不同
-            return ControlInput.CheckAiScript(script with { Name = Path.GetFileNameWithoutExtension(path) });
+            var (checkedScript, notes) = ControlInput.CheckAiScript(script with { Name = name }, assets);
+            return (checkedScript, notes, assets);
         }
-        catch (ControlException exception)
+        catch (Exception exception)
         {
-            throw new ControlException("script_invalid", $"AI 脚本不能运行：{exception.Message}");
+            assets?.Dispose();
+            throw exception switch
+            {
+                JsonException or IOException or UnauthorizedAccessException => new ControlException("script_invalid", $"AI 脚本读取失败：{exception.Message}"),
+                ControlException { Code: "invalid_request" } => new ControlException("script_invalid", $"AI 脚本不能运行：{exception.Message}"),
+                _ => exception
+            };
         }
     }
 
-    private string GetPath(string name) => Path.Combine(folder, ControlInput.CheckAiScriptName(name) + ".json");
+    /// <summary>先写临时文件再替换，写到一半出错也不会留下坏文件</summary>
+    /// <param name="root">放临时文件的地方。在包外面：万一留下了，不会让整个包不能运行</param>
+    /// <param name="path">写到哪里</param>
+    /// <param name="content">内容</param>
+    internal static void WriteFile(string root, string path, byte[] content)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = Path.Combine(root, $"{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllBytes(temporary, content);
+            File.Move(temporary, path, true);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
+
+    private string GetFile(string name) => Path.Combine(folder, name + ".json");
+
+    private string GetPackage(string name) => Path.Combine(folder, name);
+}
+
+/// <summary>
+/// 要写进脚本包的文件，内容已经取好
+/// </summary>
+internal sealed class AiScriptFiles
+{
+    /// <summary>自定义指令</summary>
+    internal Dictionary<string, AiScriptCommand> Commands { get; init; } = [];
+
+    /// <summary>路线的 JSON</summary>
+    internal Dictionary<string, string> Paths { get; init; } = [];
+
+    /// <summary>识别图的 PNG</summary>
+    internal Dictionary<string, byte[]> Images { get; init; } = [];
+
+    /// <summary>加进已有的内容里一起检查，同名的换掉</summary>
+    internal void AddTo(AiScriptAssets assets, string package)
+    {
+        foreach (var (name, command) in Commands)
+        {
+            assets.Commands[name] = command;
+        }
+
+        foreach (var (name, json) in Paths)
+        {
+            AiScriptPackage.CheckPath(name, json);
+            assets.Paths[name] = GetPath(package, name);
+        }
+
+        foreach (var (name, png) in Images)
+        {
+            var image = AiScriptPackage.DecodeImage(name, png);
+            assets.Images.Remove(name, out var old);
+            old?.Dispose();
+            assets.Images[name] = image;
+        }
+
+        if (assets.Commands.Count > AiScriptPackage.MaxFiles || assets.Paths.Count > AiScriptPackage.MaxFiles || assets.Images.Count > AiScriptPackage.MaxFiles)
+        {
+            throw new ControlException("invalid_request", $"指令、路线、识别图各最多 {AiScriptPackage.MaxFiles} 个。");
+        }
+    }
+
+    internal void Write(string root, string package)
+    {
+        foreach (var (name, command) in Commands)
+        {
+            var json = JObject.FromObject(command, InstanceIpcProtocol.Serializer).ToString(Formatting.Indented);
+            AiScriptStore.WriteFile(root, Path.Combine(package, AiScriptPackage.CommandsFolder, name + ".json"), Encoding.UTF8.GetBytes(json));
+        }
+
+        foreach (var (name, json) in Paths)
+        {
+            AiScriptStore.WriteFile(root, GetPath(package, name), Encoding.UTF8.GetBytes(json));
+        }
+
+        foreach (var (name, png) in Images)
+        {
+            AiScriptStore.WriteFile(root, Path.Combine(package, AiScriptPackage.ImagesFolder, name + ".png"), png);
+        }
+    }
+
+    private static string GetPath(string package, string name) => Path.Combine(package, AiScriptPackage.PathsFolder, name + ".json");
 }

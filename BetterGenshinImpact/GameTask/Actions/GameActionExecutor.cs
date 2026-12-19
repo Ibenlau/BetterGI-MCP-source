@@ -108,14 +108,17 @@ internal sealed class GameActionExecutor
     /// </summary>
     /// <param name="steps">步骤</param>
     /// <param name="progress">进度和结果</param>
-    /// <param name="maxDuration">最长运行时间，不给时为 <see cref="AiScriptPlayer.MaxDuration"/>。只有测试会给</param>
-    internal async Task RunScriptAsync(IReadOnlyList<GameAction> steps, AiScriptProgress progress, TimeSpan? maxDuration = null)
+    /// <param name="assets">脚本包附带的内容，单个脚本没有</param>
+    /// <param name="fromStep">从第几步开始，1 为从头</param>
+    /// <param name="maxDuration">最长运行时间，不给时见 <see cref="AiScriptPlayer.GetMaxDuration"/>。只有测试会给</param>
+    internal async Task RunScriptAsync(IReadOnlyList<GameAction> steps, AiScriptProgress progress, AiScriptAssets? assets = null, int fromStep = 1,
+        TimeSpan? maxDuration = null)
     {
-        using var guard = new ActionGuard(_game, maxDuration ?? AiScriptPlayer.MaxDuration, CancellationToken.None);
+        using var guard = new ActionGuard(_game, maxDuration ?? AiScriptPlayer.GetMaxDuration(steps), CancellationToken.None);
         Volatile.Write(ref _guard, guard);
         try
         {
-            await new AiScriptPlayer(_game, guard, PerformAsync, progress).RunAsync(steps).ConfigureAwait(false);
+            await new AiScriptPlayer(_game, guard, PerformAsync, progress, assets ?? new AiScriptAssets()).RunAsync(steps, fromStep).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (guard.StopReason is not null)
         {
@@ -135,15 +138,26 @@ internal sealed class GameActionExecutor
             outcome.Warn(note);
         }
 
-        // 左键在界面里就是点击，同样要拦下消耗资源的操作
-        if (action.Kind is GameActionKinds.Attack or GameActionKinds.AimShot && !before.Scene.IsPlaying())
+        // 左键在界面里就是点击，同样要拦下消耗资源的操作。
+        // 弹窗刚出来时主界面的图标还在，会被认成在操控角色，但这时光标已经出现了
+        if (action.Kind is GameActionKinds.Attack or GameActionKinds.AimShot)
         {
-            var (x, y) = _game.GetCursor() ?? throw ClickSafety.Covered();
-            ClickSafety.EnsureAllowed(_game, x, y);
+            var isPlaying = before.Scene.IsPlaying();
+            if (!isPlaying || _game.IsCursorVisible())
+            {
+                if (_game.GetCursor() is { } cursor)
+                {
+                    ClickSafety.EnsureAllowed(_game, cursor.X, cursor.Y);
+                }
+                else if (!isPlaying)
+                {
+                    throw ClickSafety.Covered(_game);
+                }
+            }
         }
 
         if (action.Kind is GameActionKinds.Interact or GameActionKinds.Cast or GameActionKinds.UseSpecial or GameActionKinds.Jump
-                or GameActionKinds.Drop or GameActionKinds.AimShot
+                or GameActionKinds.Drop or GameActionKinds.AimShot or GameActionKinds.Press
             && !before.Scene.IsPlaying() && before.Scene != FrameScenes.Dialog)
         {
             ClickSafety.EnsureKeyAllowed(_game);
@@ -176,6 +190,10 @@ internal sealed class GameActionExecutor
             GameActionKinds.SetTime => _clock.SetTimeAsync(action.Hour!.Value, action.Minute ?? 0, before, guard, outcome),
             GameActionKinds.Fight => _tasks.FightAsync(action, guard, outcome),
             GameActionKinds.Teleport => _tasks.TeleportAsync(action, guard, outcome),
+            GameActionKinds.Path => _tasks.FollowPathAsync(action, guard, outcome),
+            // 字母和数字的键码就是大写字符本身
+            GameActionKinds.Press => guard.PressAsync((User32.VK)char.ToUpperInvariant(action.Key![0]),
+                action.Seconds is null ? ActionTools.TapDuration : action.SecondsOr(0)),
             GameActionKinds.Sequence => RunStepsAsync(action.Steps!, before, guard, outcome),
             GameActionKinds.Wait => guard.DelayAsync(action.SecondsOr(1)),
             _ => throw new InvalidOperationException($"未处理的动作：{action.Kind}")
