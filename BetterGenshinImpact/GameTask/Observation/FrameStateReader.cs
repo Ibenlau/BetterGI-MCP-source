@@ -37,7 +37,7 @@ internal sealed class FrameStateReader
     {
         var scene = ReadScene(region, out var isBlank);
         var isPlaying = scene is FrameScenes.World or FrameScenes.Domain;
-        var (prompt, promptY) = isPlaying || scene == FrameScenes.Dialog ? ReadInteractPrompt(region) : default;
+        var (prompt, promptY) = isPlaying ? ReadInteractPrompt(region) : scene == FrameScenes.Dialog ? ReadDialogOption(region) : default;
         return new FrameState
         {
             Scene = scene,
@@ -78,7 +78,8 @@ internal sealed class FrameStateReader
             return hasEmblem ? FrameScenes.Loading : FrameScenes.Unknown;
         }
 
-        if (Bv.IsInRevivePrompt(region) || Bv.IsInReviveModal(region))
+        // 商店里卖的食物写着“复苏选中的角色”，会被当成复苏提示；复苏提示没有右上角的关闭按钮
+        if ((Bv.IsInRevivePrompt(region) && !Bv.IsInAnyClosableUi(region)) || Bv.IsInReviveModal(region))
         {
             return FrameScenes.Defeated;
         }
@@ -178,6 +179,22 @@ internal sealed class FrameStateReader
     {
         using var key = region.Find(AutoPickAssets.Get(region, TaskContext.Instance().Config.AutoPickConfig.PickKey).PickRo);
         return key.IsExist() ? (Bv.FindFKeyText(region).Trim(), key.Y * 1000 / region.Height) : (null, null);
+    }
+
+    /// <summary>对话里高亮的选项。交互键的位置和大世界里不同</summary>
+    private static (string? Text, int? Y) ReadDialogOption(ImageRegion region)
+    {
+        using var key = region.Find(AutoPickAssets.Get(region, TaskContext.Instance().Config.AutoPickConfig.PickKey).ChatPickRo);
+        if (!key.IsExist())
+        {
+            return (null, null);
+        }
+
+        var scale = region.Width / 1920d;
+        var area = new Rect(key.X + (int)(110 * scale), key.Y - (int)(6 * scale), (int)(560 * scale), key.Height + (int)(12 * scale))
+                   & new Rect(0, 0, region.Width, region.Height);
+        using var text = new Mat(region.SrcMat, area);
+        return (string.Concat(ScreenTextOcr.Service.OcrResult(text).Regions.OrderBy(x => x.Rect.Center.X).Select(x => x.Text)).Trim(), key.Y * 1000 / region.Height);
     }
 
     /// <summary>从小地图读取朝向，看不清时返回 null</summary>

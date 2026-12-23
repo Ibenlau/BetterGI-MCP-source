@@ -12,17 +12,23 @@ namespace BetterGenshinImpact.GameTask.Actions;
 /// </summary>
 public sealed partial class ActionPermission : ObservableObject
 {
-    /// <summary>急停键。只在 MCP 操控期间轮询，不注册全局热键，不影响别的程序使用它</summary>
+    /// <summary>急停键。只轮询，不注册全局热键，不影响别的程序使用它</summary>
     private const User32.VK StopKey = User32.VK.VK_F12;
-
-    /// <summary>最后一次动作之后，急停键继续有效的时间。模型常常要想很久才做下一步</summary>
-    private static readonly TimeSpan WatchDuration = TimeSpan.FromMinutes(2);
 
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(30);
 
-    private readonly object _lock = new();
-    private long _watchUntil;
-    private bool _isWatching;
+    private readonly Func<bool> _isStopKeyDown;
+    private int _isWatching;
+
+    public ActionPermission() : this(() => Simulation.IsKeyDown(StopKey))
+    {
+    }
+
+    /// <param name="isStopKeyDown">急停键现在有没有按下</param>
+    internal ActionPermission(Func<bool> isStopKeyDown)
+    {
+        _isStopKeyDown = isStopKeyDown;
+    }
 
     /// <summary>全程序共用：热键、首页和控制口看到的是同一个开关</summary>
     public static ActionPermission Instance { get; } = new();
@@ -60,39 +66,22 @@ public sealed partial class ActionPermission : ObservableObject
     }
 
     /// <summary>
-    /// 记录一次操控，并在接下来一段时间里留意急停键
+    /// 记录一次操控。从第一次起，急停键在这次运行里一直有效：模型想多久才做下一步说不准，不能设时限
     /// </summary>
     internal void MarkUsed()
     {
         IsUsed = true;
-        lock (_lock)
+        if (Interlocked.Exchange(ref _isWatching, 1) == 0)
         {
-            _watchUntil = Environment.TickCount64 + (long)WatchDuration.TotalMilliseconds;
-            if (_isWatching)
-            {
-                return;
-            }
-
-            _isWatching = true;
+            new Thread(WatchStopKey) { IsBackground = true, Name = "McpStopKey" }.Start();
         }
-
-        new Thread(WatchStopKey) { IsBackground = true, Name = "McpStopKey" }.Start();
     }
 
     private void WatchStopKey()
     {
         while (true)
         {
-            lock (_lock)
-            {
-                if (Environment.TickCount64 > _watchUntil)
-                {
-                    _isWatching = false;
-                    return;
-                }
-            }
-
-            if (Simulation.IsKeyDown(StopKey))
+            if (_isStopKeyDown())
             {
                 StopByUser();
             }

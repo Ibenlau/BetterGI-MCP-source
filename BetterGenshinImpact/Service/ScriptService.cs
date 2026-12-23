@@ -12,6 +12,7 @@ using BetterGenshinImpact.Core.Script.Dependence;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.Core.Script.Project;
 using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.Common;
@@ -21,6 +22,7 @@ using BetterGenshinImpact.GameTask.FarmingPlan;
 using BetterGenshinImpact.GameTask.LogParse;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.GameTask.TaskProgress;
+using BetterGenshinImpact.Service.Control;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.Service.Notification;
 using BetterGenshinImpact.Service.Notification.Model.Enum;
@@ -133,7 +135,11 @@ public partial class ScriptService : IScriptService
         CancellationContext.Instance.Set();
 
         var list = ReloadScriptProjects(projectList);
-        
+        if (IsCommandBlocked(list, groupName, taskProgress))
+        {
+            return;
+        }
+
         //恢复临时的跳过标志
         foreach (var scriptGroupProject in projectList)
         {
@@ -307,6 +313,12 @@ public partial class ScriptService : IScriptService
                             break;
                         }
 
+                        // 优先执行的配置组这时才知道有哪些项，用户也可能中途关掉了开关
+                        if (IsCommandBlocked([exeProject], exeProject.GroupInfo?.Name ?? groupName, taskProgress))
+                        {
+                            throw new NormalEndException("用户没有允许 AI 启动带命令的配置组");
+                        }
+
                         if (fisrt )
                         {
                             fisrt = false;
@@ -416,8 +428,17 @@ public partial class ScriptService : IScriptService
 
                             //异常达到一次次数，重启bgi
                             var autoconfig = TaskContext.Instance().Config.OtherConfig.AutoRestartConfig;
-                            if (autoconfig.Enabled && taskProgress.ConsecutiveFailureCount >= autoconfig.FailureCount)
+                            if (autoconfig.Enabled && taskProgress.ConsecutiveFailureCount >= autoconfig.FailureCount
+                                // MCP 启动的正在停下时不重启，否则重启后又接着跑
+                                && !ControlScriptRunner.Instance.IsStopping)
                             {
+                                // 重启前先把录制存好。存不下来就不重启，接着跑后面的
+                                if (await Control.RecordingService.Instance.EndBeforeExitAsync() is { } problem)
+                                {
+                                    _logger.LogWarning("这次先不自动重启：{Problem}", problem);
+                                    continue;
+                                }
+
                                 _logger.LogInformation("调度器任务出现未预期的异常，自动重启bgi");
                                 Notify.Event(NotificationEvent.GroupEnd).Error("调度器任务出现未预期的异常，自动重启bgi");
                                 if (autoconfig.RestartGameTogether
@@ -428,7 +449,7 @@ public partial class ScriptService : IScriptService
                                     Thread.Sleep(2000);
                                 }
 
-                                SystemControl.RestartApplication(["--TaskProgress", taskProgress.Name]);
+                                SystemControl.RestartApplication(["--TaskProgress", taskProgress.Name, .. ControlScriptRunner.Instance.RestartArguments]);
                             }
                         }
                     }
@@ -457,6 +478,18 @@ public partial class ScriptService : IScriptService
             taskProgress.Next = null;
         }
 
+    }
+
+    /// <summary>AI 启动的配置组里有命令项，而用户没有允许时为 true。用户自己启动的不查</summary>
+    private bool IsCommandBlocked(IEnumerable<ScriptGroupProject> projects, string groupName, TaskProgress? taskProgress)
+    {
+        if (taskProgress is not { IsStartedByMcp: true } || AiAccess.Instance.FindBlockedCommand(projects) is not { } command)
+        {
+            return false;
+        }
+
+        _logger.LogError("配置组 {Name} 没有运行：里面有命令项 {Command}，用户没有允许 AI 启动带命令的配置组。可以在“MCP”页打开，或由用户自己启动", groupName, command.Name);
+        return true;
     }
 
     private List<ScriptGroupProject> ReloadScriptProjects(IEnumerable<ScriptGroupProject> projectList)

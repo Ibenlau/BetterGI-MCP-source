@@ -1,7 +1,5 @@
-using System.ComponentModel;
-using System.Diagnostics;
-using System.IO;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Helpers;
 
 namespace BetterGenshinImpact.Service;
 
@@ -15,20 +13,9 @@ internal static class ForkFeedback
 
     internal static void Open()
     {
-        var program = Global.Absolute(ForkUpdateSource.UpdaterName);
-        if (File.Exists(program))
+        if (!UserProcess.TryStart(Global.Absolute(ForkUpdateSource.UpdaterName), "--feedback", "--from", "BetterGI"))
         {
-            try
-            {
-                using var process = Process.Start(program, ["--feedback", "--from", "BetterGI"]);
-                return;
-            }
-            catch (Win32Exception)
-            {
-                // 被系统或安全软件拦下了，改用网页
-            }
+            UserProcess.Open(IssuePage);
         }
-
-        Process.Start(new ProcessStartInfo(IssuePage) { UseShellExecute = true });
     }
 }

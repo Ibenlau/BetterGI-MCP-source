@@ -23,8 +23,8 @@ internal interface IActionGame
     /// <returns>停止原因，见 <see cref="ActionStopReasons"/>；可以继续时为 null</returns>
     string? GetStopReason();
 
-    /// <summary>用户是否打开了完全访问模式。打开后不再查点击会不会消耗资源</summary>
-    bool IsFullAccess { get; }
+    /// <summary>用户给 AI 选了哪一档权限，决定哪些点击要拦</summary>
+    AiAccessLevel Access { get; }
 
     /// <summary>游戏动作对应的按键，由用户的键位决定。没有绑定按键时返回 null</summary>
     User32.VK? GetKey(GIActions action);
@@ -32,7 +32,7 @@ internal interface IActionGame
     /// <summary>按下按键，含鼠标键</summary>
     void KeyDown(User32.VK key);
 
-    /// <summary>抬起按键，含鼠标键</summary>
+    /// <summary>抬起按键，含鼠标键。会在看护线程上调用，不抛异常；一时抬不起来的由实现接着试</summary>
     void KeyUp(User32.VK key);
 
     /// <summary>转动镜头，单位为鼠标移动量，向右、向下为正</summary>
@@ -48,6 +48,9 @@ internal interface IActionGame
     /// <summary>光标有没有显示出来。操控角色时游戏会把它藏起来，打开界面、弹出窗口时才显示</summary>
     bool IsCursorVisible();
 
+    /// <summary>是否有人值守。没有时 AI 拿不准也不问用户，自己查清楚再定</summary>
+    bool IsAttended { get; }
+
     /// <summary>在光标所在处滚动滚轮，单位为格，向上为正</summary>
     void Scroll(int clicks);
 
@@ -56,6 +59,10 @@ internal interface IActionGame
 
     /// <summary>截一帧并只读取朝向，看不清时返回 null</summary>
     double? ReadYaw();
+
+    /// <summary>按小地图认出自己在哪，认不出时为 null。只在没有路线在跑时用</summary>
+    /// <param name="map">地图名称</param>
+    MapPoint? ReadPosition(string map);
 
     /// <summary>识别整张画面上的文字</summary>
     IReadOnlyList<ScreenText> ReadTexts();
@@ -74,6 +81,12 @@ internal interface IActionGame
 
     /// <summary>取一帧灰度画面，大小为 <see cref="TargetTracker.FrameSize"/>，由调用方释放</summary>
     Mat ReadGrayFrame();
+
+    /// <summary>截一帧，找按 V 之后地上的导航星光</summary>
+    GuideTrail ReadGuideTrail();
+
+    /// <summary>左上角任务栏的文字，按从上到下排，含“高处 30m”这样的距离行</summary>
+    IReadOnlyList<string> ReadQuestLines();
 
     /// <summary>截一帧，附网格和状态，供客户端查看</summary>
     /// <param name="imageCount">这次动作一共要附几张图，用来分配大小</param>

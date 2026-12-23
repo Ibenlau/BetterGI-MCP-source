@@ -28,6 +28,18 @@ public class InstanceIpcProtocolTests
         Assert.Equal(CommandLineAction.Start, options.Action);
     }
 
+    /// <summary>自动重启后要知道配置组是 AI 启动的，又不能把这个标记当成进度名称</summary>
+    [Fact]
+    public void CommandLineParser_ShouldKeepMcpMarkOutOfTaskArguments()
+    {
+        var options = CommandLineOptions.Parse(["BetterGI.exe", "--TaskProgress", "20261222120000", CommandLineOptions.StartedByMcpArgument]);
+
+        Assert.True(options.IsStartedByMcp);
+        Assert.Equal(CommandLineAction.TaskProgress, options.Action);
+        Assert.Equal(["20261222120000"], options.GroupNames);
+        Assert.False(CommandLineOptions.Parse(["BetterGI.exe", "--TaskProgress", "20261222120000"]).IsStartedByMcp);
+    }
+
     [Fact]
     public void CommandLineParser_ShouldRecognizeWebViewWithoutTaskArguments()
     {

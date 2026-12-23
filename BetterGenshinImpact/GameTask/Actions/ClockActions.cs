@@ -45,7 +45,7 @@ internal sealed class ClockActions(IActionGame game)
             if (scene != FrameScenes.Menu)
             {
                 // 没认出菜单也接着点，但不能误点到消耗资源的按钮
-                ClickSafety.EnsureAllowed(game, 26, 648);
+                await ClickSafety.EnsureAllowedAsync(game, 26, 648, guard).ConfigureAwait(false);
             }
 
             await ClickAsync(50, 700).ConfigureAwait(false);

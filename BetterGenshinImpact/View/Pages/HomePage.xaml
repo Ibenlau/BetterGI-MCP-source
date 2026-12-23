@@ -74,13 +74,27 @@
 
 
 
-        <!--  完全访问模式的提醒：只有用户打开了才出现  -->
+        <!--  升级提醒：以前开着完全访问模式、还没选过档位时才出现  -->
+        <ui:CardControl Margin="0,12,0,0"
+                        Icon="{ui:SymbolIcon ShieldTask24}"
+                        Visibility="{Binding AiAccess.NeedsChoice, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <ui:CardControl.Header>
+                <ui:TextBlock FontTypography="Body"
+                              Text="{i18n:T AI 的权限改成了三档，现在是“限制”。你以前开着完全访问模式，要继续用，请在左侧“MCP”页重新选}"
+                              TextWrapping="Wrap" />
+            </ui:CardControl.Header>
+            <ui:Button Margin="0,0,36,0"
+                       Command="{Binding KeepRestrictedCommand}"
+                       Content="{i18n:T 保持限制}" />
+        </ui:CardControl>
+
+        <!--  完全访问的提醒：只有用户选了这一档才出现  -->
         <ui:InfoBar Margin="0,12,0,0"
                     IsClosable="False"
                     IsOpen="True"
-                    Message="{i18n:T 完全访问模式已开启：AI 可以点击祈愿、购买、消耗和分解等任何按钮。要关闭，在左侧“MCP”页点“打开设置窗口”}"
+                    Message="{i18n:T 现在是完全访问：AI 可以点强化、精炼、购买等按钮，仍拦截充值、抽卡、销毁与账号操作。要改，去左侧“MCP”页}"
                     Severity="Error"
-                    Visibility="{Binding FullAccess.IsEnabled, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                    Visibility="{Binding AiAccess.IsFull, Converter={StaticResource BooleanToVisibilityConverter}}" />
 
         <!--  MCP 操控开关：只有 MCP 操控过角色之后才出现  -->
         <ui:CardControl Margin="0,12,0,0"

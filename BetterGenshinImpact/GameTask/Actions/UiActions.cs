@@ -57,6 +57,11 @@ internal sealed class UiActions(IActionGame game)
             var image = game.ReadThumbnail();
             isMoving = ActionTools.IsDifferent(beforeImage, image);
             beforeImage = image;
+            // 看的这一会儿里可能弹出窗口
+            if (!ClickSafety.IsPlaying(game, before))
+            {
+                await ClickSafety.EnsureKeyAllowedAsync(game, guard).ConfigureAwait(false);
+            }
         }
 
         await guard.PressAsync(game.RequireKey(GIActions.PickUpOrInteract), ActionTools.TapDuration).ConfigureAwait(false);
@@ -89,11 +94,11 @@ internal sealed class UiActions(IActionGame game)
         var first = game.ReadDetailThumbnail();
         await guard.DelayAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
         // 到按下前才查文字，免得查完以后又弹出别的窗口。查的这一会儿里画面大变了，就再查一次
-        ClickSafety.EnsureAllowed(game, x, y);
+        await ClickSafety.EnsureAllowedAsync(game, x, y, guard).ConfigureAwait(false);
         var before = game.ReadDetailThumbnail();
         if (ActionTools.IsDifferent(first, before))
         {
-            ClickSafety.EnsureAllowed(game, x, y);
+            await ClickSafety.EnsureAllowedAsync(game, x, y, guard).ConfigureAwait(false);
         }
 
         await guard.PressAsync(User32.VK.VK_LBUTTON, ActionTools.TapDuration).ConfigureAwait(false);

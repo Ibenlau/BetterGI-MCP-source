@@ -30,13 +30,58 @@ public sealed class ActionSafetyTests
         Assert.Empty(game.Pressed);
     }
 
-    /// <summary>用户打开完全访问模式后不查文字，直接点；窗口被挡住照样不点，急停照样抬键</summary>
-    [Fact]
-    public async Task FullAccess_ShouldSkipOnlySpendingCheck()
+    /// <summary>完全访问也守着底线：充值、抽卡、账号、销毁，点击和按键都拦；认不出文字时也不点</summary>
+    [Theory]
+    [InlineData("祈愿", "needs_user")]
+    [InlineData("充值", "needs_user")]
+    [InlineData("退出登录", "needs_user")]
+    [InlineData("分解", "needs_user")]
+    [InlineData(null, "unreadable")]
+    public async Task FullAccess_ShouldKeepHardFloor(string? button, string code)
     {
-        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu), IsFullAccess = true };
-        game.TextsRead = () => Assert.Fail("完全访问模式不该再识别文字");
-        game.Texts.Add(new ScreenText("祈愿", 480, 490, 520, 510));
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu), Access = AiAccessLevel.Full };
+        game.Texts.Clear();
+        if (button is not null)
+        {
+            game.Texts.Add(new ScreenText(button, 480, 490, 520, 510));
+        }
+
+        foreach (var action in new[] { new GameAction { Kind = "click_ui", X = 500, Y = 500 }, new GameAction { Kind = "interact" } })
+        {
+            Assert.Equal(code, (await Assert.ThrowsAsync<GameActionRejectedException>(() => Run(game, action))).Code);
+        }
+
+        Assert.Empty(game.Pressed);
+    }
+
+    /// <summary>部分访问里，用 F、空格按高额摩拉的确认框也要拦，小额的放开</summary>
+    [Theory]
+    [InlineData("13451246/120000", true)]
+    [InlineData("13451246/100000", false)]
+    public async Task PartialKey_ShouldNotConfirmHighMora(string mora, bool isBlocked)
+    {
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu), Access = AiAccessLevel.Partial };
+        game.Texts.Add(new ScreenText("确认", 600, 830, 660, 860));
+        game.Texts.Add(new ScreenText(mora, 473, 745, 591, 770));
+        var running = Run(game, new GameAction { Kind = "interact" });
+        if (isBlocked)
+        {
+            Assert.Equal("needs_user", (await Assert.ThrowsAsync<GameActionRejectedException>(() => running)).Code);
+        }
+        else
+        {
+            await running;
+        }
+
+        Assert.Equal(isBlocked, game.Pressed.Count == 0);
+    }
+
+    /// <summary>完全访问放开强化这类养成；窗口被挡住照样不点，急停照样抬键</summary>
+    [Fact]
+    public async Task FullAccess_ShouldAllowEnhancing()
+    {
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu), Access = AiAccessLevel.Full };
+        game.Texts.Add(new ScreenText("强化", 480, 490, 520, 510));
         Assert.True((await Run(game, new GameAction { Kind = "click_ui", X = 500, Y = 500 })).Completed);
         Assert.True((await Run(game, new GameAction { Kind = "interact" })).Completed);
         Assert.Equal([User32.VK.VK_LBUTTON, User32.VK.VK_F], game.Pressed);
@@ -52,27 +97,6 @@ public sealed class ActionSafetyTests
         game.CursorVisible = true;
         Assert.Equal("covered", (await Assert.ThrowsAsync<GameActionRejectedException>(
             () => Run(game, new GameAction { Kind = "click_ui", X = 500, Y = 500 }))).Code);
-    }
-
-    /// <summary>只有明确写着 true 才算打开，改了立刻生效</summary>
-    [Fact]
-    public void FullAccess_ShouldBeOffUnlessFileSaysTrue()
-    {
-        var path = Path.Combine(Path.GetTempPath(), $"BetterGI.UnitTest.{Guid.NewGuid():N}.json");
-        var access = new FullAccess(path);
-        try
-        {
-            Assert.False(access.Read());
-            foreach (var (text, expected) in new[] { ("{\"fullAccess\":true}", true), ("{\"fullAccess\":\"true\"}", false), ("{\"fullAccess\":1}", false), ("[true]", false), ("{坏的", false), ("", false) })
-            {
-                File.WriteAllText(path, text);
-                Assert.Equal(expected, access.Read());
-            }
-        }
-        finally
-        {
-            File.Delete(path);
-        }
     }
 
     /// <summary>弹窗刚出来时界面还被认成大世界，靠光标已经出现来判断；平时攻击不查文字</summary>
@@ -95,6 +119,72 @@ public sealed class ActionSafetyTests
         }
 
         Assert.Equal(isBlocked, game.Pressed.Count == 0);
+    }
+
+    /// <summary>弹窗刚出来时还被认成大世界，光标已经出现：F、空格这些键也会落在弹窗上，要查文字</summary>
+    [Theory]
+    [InlineData("interact", true, "needs_user")]
+    [InlineData("jump", true, "needs_user")]
+    [InlineData("press", true, "needs_user")]
+    [InlineData("move", true, "needs_user")]
+    [InlineData("interact", false, null)]
+    [InlineData("jump", false, null)]
+    public async Task Key_ShouldCheckTextWhenCursorAppears(string kind, bool isCursorVisible, string? code)
+    {
+        var game = new FakeActionGame { CursorVisible = isCursorVisible };
+        game.Texts.Add(new ScreenText("购买", 480, 490, 520, 510));
+        var action = new GameAction { Kind = kind, Key = "f", Direction = "forward", Jump = kind == "move", Seconds = 0.3 };
+        if (code is null)
+        {
+            await Run(game, action);
+            Assert.NotEmpty(game.Pressed);
+        }
+        else
+        {
+            Assert.Equal(code, (await Assert.ThrowsAsync<GameActionRejectedException>(() => Run(game, action))).Code);
+            Assert.Empty(game.Pressed);
+        }
+    }
+
+    /// <summary>交互前要先看一会儿画面，这时弹出的窗口也不能漏</summary>
+    [Fact]
+    public async Task Interact_ShouldCheckAgainBeforePressing()
+    {
+        var game = new FakeActionGame();
+        game.Texts.Add(new ScreenText("购买", 480, 490, 520, 510));
+        game.ThumbnailSource = () =>
+        {
+            game.CursorVisible = true;
+            return new byte[64 * 36];
+        };
+        await Assert.ThrowsAsync<GameActionRejectedException>(() => Run(game, new GameAction { Kind = "interact" }));
+        Assert.Empty(game.Pressed);
+    }
+
+    /// <summary>一个字都没认出来不等于没有危险：再认一次，还是没有就不点</summary>
+    [Theory]
+    [InlineData("click_ui")]
+    [InlineData("interact")]
+    [InlineData("attack")]
+    public async Task UnreadableScreen_ShouldBeReadAgainThenRefused(string kind)
+    {
+        var action = new GameAction { Kind = kind, X = kind == "click_ui" ? 500 : null, Y = kind == "click_ui" ? 500 : null };
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu) };
+        game.MoveCursor(500, 500);
+        game.Texts.Clear();
+        Assert.Equal("unreadable", (await Assert.ThrowsAsync<GameActionRejectedException>(() => Run(game, action))).Code);
+        Assert.Empty(game.Pressed);
+
+        // 第一次没认出来，第二次认出来是购买
+        game.TextsRead = () => game.Texts.Add(new ScreenText("购买", 480, 490, 520, 510));
+        Assert.Equal("needs_user", (await Assert.ThrowsAsync<GameActionRejectedException>(() => Run(game, action))).Code);
+        Assert.Empty(game.Pressed);
+
+        // 认出来没有危险的，照常做
+        game.Texts.Clear();
+        game.TextsRead = () => game.Texts.Add(new ScreenText("返回", 480, 490, 520, 510));
+        await Run(game, action);
+        Assert.NotEmpty(game.Pressed);
     }
 
     /// <summary>查完文字、还没按下时弹出了购买窗口：要再查一次，不能点下去</summary>
@@ -391,6 +481,61 @@ public sealed class ActionSafetyTests
         guard.Hold(User32.VK.VK_W, TimeSpan.FromSeconds(5));
         await WaitUntil(() => game.Held.Count == 0);
         Assert.Equal("timeout", guard.StopReason);
+    }
+
+    /// <summary>脚本写“按住前进 5 秒”，中间又有一步“前进 0.3 秒”，那一步做完前面的要继续按着</summary>
+    [Fact]
+    public async Task Guard_ShouldReleaseOnlyWhenActionAndBackgroundBothLetGo()
+    {
+        var game = new FakeActionGame();
+        using var guard = new ActionGuard(game, TimeSpan.FromSeconds(10), CancellationToken.None);
+        guard.HoldInBackground(User32.VK.VK_W, TimeSpan.FromSeconds(5));
+        guard.HoldInBackground(User32.VK.VK_SHIFT, TimeSpan.FromSeconds(5));
+        await guard.PressAsync(User32.VK.VK_W, TimeSpan.FromMilliseconds(50));
+        // 多松一次也不能把后台按住的带走
+        guard.Release(User32.VK.VK_W);
+        Assert.Equal([User32.VK.VK_W, User32.VK.VK_SHIFT], game.Held);
+
+        guard.Hold(User32.VK.VK_W, TimeSpan.FromSeconds(5));
+        guard.ReleaseBackground();
+        Assert.Equal([User32.VK.VK_W], game.Held);
+        guard.Release(User32.VK.VK_W);
+        Assert.Empty(game.Held);
+        Assert.Equal([User32.VK.VK_W, User32.VK.VK_SHIFT], game.Pressed);
+    }
+
+    /// <summary>动作还按着时，后台那一份到期不能抬起它；反过来也一样</summary>
+    [Fact]
+    public async Task Guard_ShouldExpireActionAndBackgroundSeparately()
+    {
+        var game = new FakeActionGame();
+        using var guard = new ActionGuard(game, TimeSpan.FromSeconds(10), CancellationToken.None);
+        guard.HoldInBackground(User32.VK.VK_W, TimeSpan.FromMilliseconds(50));
+        guard.Hold(User32.VK.VK_W, TimeSpan.FromSeconds(5));
+        await Task.Delay(200);
+        Assert.Equal([User32.VK.VK_W], game.Held);
+
+        guard.Stop("released");
+        Assert.Empty(game.Held);
+    }
+
+    [Fact]
+    public async Task Permission_ShouldKeepWatchingStopKeyAfterUse()
+    {
+        var isDown = false;
+        var permission = new ActionPermission(() => Volatile.Read(ref isDown));
+        permission.MarkUsed();
+        for (var i = 0; i < 2; i++)
+        {
+            await Task.Delay(100);
+            Assert.True(permission.IsAllowed);
+            Volatile.Write(ref isDown, true);
+            await WaitUntil(() => !permission.IsAllowed);
+            Volatile.Write(ref isDown, false);
+            await Task.Delay(100);
+            // 用户重新打开以后，不用等 AI 再做动作，急停键就有效
+            permission.IsAllowed = true;
+        }
     }
 
     [Fact]

@@ -183,6 +183,10 @@ internal static partial class ControlInput
                 action = action with { Steps = action.Steps.Take(MaxSteps).Select(Check).ToList() };
                 break;
 
+            case GameActionKinds.FollowGuide:
+                action = action with { Seconds = Clamp("seconds", action.Seconds, 5, 35, notes) };
+                break;
+
             case GameActionKinds.Fight:
                 action = action with { Seconds = Clamp("seconds", action.Seconds, 5, 30, notes) };
                 break;

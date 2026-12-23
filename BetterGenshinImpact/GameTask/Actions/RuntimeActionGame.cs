@@ -4,12 +4,15 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.Common.Map.Maps;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Observation;
+using BetterGenshinImpact.GameTask.Recording;
 using BetterGenshinImpact.GameTask.Runtime;
 using OpenCvSharp;
 using Vanara.PInvoke;
@@ -34,6 +37,12 @@ internal sealed class RuntimeActionGame(
 
     /// <summary>一次附很多张图时的宽度，避免答复过大</summary>
     private const int SmallImageWidth = 960;
+
+    /// <summary>全程序共用：换了动作、换了执行器，没抬起的键也要接着抬。通道可能切换，每次现取</summary>
+    private static readonly KeyReleaser Keys = new(
+        key => InputHub.Foreground.Keyboard.KeyDown(key),
+        key => InputHub.Foreground.Keyboard.KeyUp(key),
+        () => TaskControl.Logger);
 
     private readonly GameViewport _viewport = runtime.Window.Viewport;
 
@@ -78,7 +87,7 @@ internal sealed class RuntimeActionGame(
             : null;
     }
 
-    public bool IsFullAccess => FullAccess.Instance.Read();
+    public AiAccessLevel Access => AiAccess.Instance.Level;
 
     public User32.VK? GetKey(GIActions action)
     {
@@ -86,9 +95,9 @@ internal sealed class RuntimeActionGame(
         return key is KeyId.None or KeyId.Unknown ? null : key.ToVK();
     }
 
-    public void KeyDown(User32.VK key) => InputHub.Foreground.Keyboard.KeyDown(key);
+    public void KeyDown(User32.VK key) => Keys.Press(key);
 
-    public void KeyUp(User32.VK key) => InputHub.Foreground.Keyboard.KeyUp(key);
+    public void KeyUp(User32.VK key) => Keys.Release(key);
 
     public void MoveCamera(int dx, int dy) => InputHub.Foreground.Mouse.MoveMouseBy(dx, dy);
 
@@ -103,25 +112,31 @@ internal sealed class RuntimeActionGame(
         // 点下去之前确认光标真的到了，并且下面就是游戏窗口
         return User32.GetCursorPos(out var actual)
                && Math.Abs(actual.X - target.X) <= 3 && Math.Abs(actual.Y - target.Y) <= 3
-               && IsOnGame(actual);
+               && IsOnGame(runtime, actual);
     }
 
-    public (int X, int Y)? GetCursor()
+    public (int X, int Y)? GetCursor() => GetCursor(runtime);
+
+    internal static (int X, int Y)? GetCursor(GameRuntime runtime)
     {
         var rect = runtime.Window.Viewport.ScreenRect;
-        return User32.GetCursorPos(out var point) && IsOnGame(point)
+        return User32.GetCursorPos(out var point) && IsOnGame(runtime, point)
             ? ((point.X - rect.left) * FrameArea.Max / rect.Width, (point.Y - rect.top) * FrameArea.Max / rect.Height)
             : null;
     }
 
-    public bool IsCursorVisible()
+    public bool IsCursorVisible() => IsCursorShown();
+
+    public bool IsAttended => AiAttendance.Instance.IsAttended;
+
+    internal static bool IsCursorShown()
     {
         var info = new User32.CURSORINFO { cbSize = (uint)Marshal.SizeOf<User32.CURSORINFO>() };
         // 有的程序不改显示标志，而是把光标设成空的，所以两样都看
         return User32.GetCursorInfo(ref info) && info.flags.HasFlag(User32.CursorState.CURSOR_SHOWING) && !info.hCursor.IsNull;
     }
 
-    private bool IsOnGame(POINT point)
+    private static bool IsOnGame(GameRuntime runtime, POINT point)
     {
         return (nint)User32.GetAncestor(User32.WindowFromPoint(point), User32.GetAncestorFlag.GA_ROOT) == runtime.Window.Handle;
     }
@@ -131,6 +146,15 @@ internal sealed class RuntimeActionGame(
     public FrameState ReadState() => observer.ReadState(runtime);
 
     public double? ReadYaw() => observer.ReadYaw(runtime);
+
+    public MapPoint? ReadPosition(string map) => observer.Read(runtime, (region, _) =>
+    {
+        var method = TaskContext.Instance().Config.PathingConditionConfig.MapMatchingMethod;
+        var at = Navigation.GetPositionStable(region, map, method);
+        return at != default && MapManager.GetMap(map, method).ConvertImageCoordinatesToGenshinMapCoordinates(at) is { } point
+            ? new MapPoint(map, point.X, point.Y)
+            : null;
+    });
 
     public IReadOnlyList<ScreenText> ReadTexts() => observer.ReadTexts(runtime);
 
@@ -143,6 +167,12 @@ internal sealed class RuntimeActionGame(
     public byte[] ReadDetailThumbnail() => observer.ReadThumbnail(runtime, ActionTools.DetailWidth, ActionTools.DetailHeight);
 
     public Mat ReadGrayFrame() => observer.ReadGray(runtime, TargetTracker.FrameSize);
+
+    public GuideTrail ReadGuideTrail() => observer.ReadFrame(runtime, GuideTrail.Find);
+
+    public IReadOnlyList<string> ReadQuestLines() => observer.ReadFrame(runtime, frame =>
+        GameFrameObserver.ReadTexts(frame, new FrameArea(QuestText.Region[0], QuestText.Region[1], QuestText.Region[2], QuestText.Region[3]))
+            .OrderBy(x => x.Top).Select(x => x.Text).ToList());
 
     public Task<GameObservation> ObserveAsync(int imageCount, CancellationToken cancellationToken)
     {

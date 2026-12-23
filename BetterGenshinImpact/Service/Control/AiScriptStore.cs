@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.Recording;
 using BetterGenshinImpact.Service.Instance;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -17,8 +18,10 @@ namespace BetterGenshinImpact.Service.Control;
 /// <param name="folder">存放的文件夹</param>
 internal sealed class AiScriptStore(string folder)
 {
+    private readonly AiScriptBackups _backups = new(folder);
+
     /// <summary>
-    /// 检查并保存。同名的旧脚本会被覆盖，便于改了再跑；同名的是脚本包时只换主流程和这次给的文件，其余不动
+    /// 检查并保存。同名的旧脚本先备份再覆盖，便于改了再跑；同名的是脚本包时只换主流程和这次给的文件，其余不动
     /// </summary>
     /// <param name="script">还没检查过的脚本</param>
     /// <param name="files">一起保存的文件，给了就存成脚本包</param>
@@ -31,9 +34,10 @@ internal sealed class AiScriptStore(string folder)
         var isPackage = files is not null || Directory.Exists(package);
         using var assets = Directory.Exists(package) ? AiScriptPackage.Read(package) : new AiScriptAssets();
         files?.AddTo(assets, package);
-        var (checkedScript, notes) = ControlInput.CheckAiScript(script, assets);
+        var (checkedScript, notes) = ControlInput.CheckAiScript(script with { Recording = script.Recording ?? ReadRecording(process) }, assets);
 
-        // 全部检查过才写；主流程最后写，写到一半出错时旧的主流程还在
+        // 全部检查过才写，没备份成就不写；主流程最后写，写到一半出错时旧的主流程还在，Load 照样能用
+        var backup = _backups.Keep(name);
         files?.Write(folder, package);
         var json = JObject.FromObject(checkedScript with { SavedAt = DateTimeOffset.Now }, InstanceIpcProtocol.Serializer).ToString(Formatting.Indented);
         WriteFile(folder, isPackage ? process : file, Encoding.UTF8.GetBytes(json));
@@ -42,8 +46,14 @@ internal sealed class AiScriptStore(string folder)
             File.Delete(file);
         }
 
+        if (backup is not null)
+        {
+            _backups.Finish(name);
+        }
+
         return new ControlAiScriptSaved(name, replaced, checkedScript.Steps!.Count, notes.Count > 0 ? notes : null)
         {
+            Backup = backup,
             Commands = isPackage ? assets.Commands.Keys.ToList() : null,
             Paths = isPackage ? assets.Paths.Keys.ToList() : null,
             Images = isPackage ? assets.Images.Keys.ToList() : null
@@ -56,13 +66,16 @@ internal sealed class AiScriptStore(string folder)
     {
         name = ControlInput.CheckAiScriptName(name);
         var (path, package) = (GetFile(name), GetPackage(name));
+        var process = Path.Combine(package, AiScriptPackage.ProcessFile);
+        // 单个脚本改存成脚本包，写到一半出了错：包里还没有主流程，接着用原来的单个脚本
+        var isIncomplete = Directory.Exists(package) && !File.Exists(process) && File.Exists(path);
         AiScriptAssets? assets = null;
         try
         {
-            if (Directory.Exists(package))
+            if (Directory.Exists(package) && !isIncomplete)
             {
                 assets = AiScriptPackage.Read(package);
-                path = Path.Combine(package, AiScriptPackage.ProcessFile);
+                path = process;
             }
 
             if (!File.Exists(path))
@@ -75,7 +88,19 @@ internal sealed class AiScriptStore(string folder)
             assets ??= new AiScriptAssets();
             // 文件名为准，文件里的名称可能和文件名不同
             var (checkedScript, notes) = ControlInput.CheckAiScript(script with { Name = name }, assets);
-            return (checkedScript, notes, assets);
+            assets.Fighters = script.Recording?.Fighters;
+            var reminders = new List<string>();
+            if (isIncomplete)
+            {
+                reminders.Add($"脚本包“{name}”没有存完整，缺少 {AiScriptPackage.ProcessFile}，这次用的是原来的单个脚本。重新保存一次就好。");
+            }
+
+            if (script.Recording?.Describe() is { } reminder)
+            {
+                reminders.Add(reminder);
+            }
+
+            return (checkedScript, [.. reminders, .. notes], assets);
         }
         catch (Exception exception)
         {
@@ -86,6 +111,21 @@ internal sealed class AiScriptStore(string folder)
                 ControlException { Code: "invalid_request" } => new ControlException("script_invalid", $"AI 脚本不能运行：{exception.Message}"),
                 _ => exception
             };
+        }
+    }
+
+    /// <summary>录出来的脚本改过再存时，保留原来的录制信息。读不出就算了</summary>
+    private static RecordingInfo? ReadRecording(string process)
+    {
+        try
+        {
+            return File.Exists(process)
+                ? JToken.Parse(File.ReadAllText(process)).ToObject<ControlAiScript>(InstanceIpcProtocol.Serializer)?.Recording
+                : null;
+        }
+        catch (Exception exception) when (exception is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 

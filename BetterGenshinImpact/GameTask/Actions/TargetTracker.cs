@@ -24,8 +24,16 @@ internal sealed class TargetTracker : IDisposable
     /// <summary>同一个目标上的小块，位移应当一致，允许的差别</summary>
     private const double VoteRadius = 6;
 
-    /// <summary>以目标为中心取大小不同的小块。小的不容易混进背景，大的不容易认错</summary>
-    private static readonly (int Size, int Offset)[] Patches = [(28, 9), (40, 12), (56, 16), (80, 20)];
+    /// <summary>
+    /// 平时以目标为中心取的小块。取得小而密：目标旁边有近处的窗台、栏杆时，大块会认成它们，
+    /// 它们在画面上几乎不动，就会以为转少了而转过头（2026-12-23 实机遇到）
+    /// </summary>
+    private static readonly (int Size, int Offset)[] Patches = [(20, 5), (28, 7), (40, 9), (56, 11)];
+
+    /// <summary>
+    /// 瞄准时取的小块。准星和蓄力的光会挡住正中一点，要有大些的；目标紧挨着别的东西时，又只有小块认得准，所以合用
+    /// </summary>
+    private static readonly (int Size, int Offset)[] AimPatches = [.. Patches, (28, 9), (40, 12), (56, 16), (80, 20)];
 
     /// <summary>不随镜头移动的部分：界面和角色自己。左、上、右、下，占画面的比例</summary>
     private static readonly (double Left, double Top, double Right, double Bottom)[] FixedAreas =
@@ -38,6 +46,10 @@ internal sealed class TargetTracker : IDisposable
     private readonly Mat _mask;
     private readonly (double Turn, double Pitch) _target;
     private double _zoom = 1;
+    private (int Size, int Offset)[] _patches = Patches;
+
+    /// <summary>目标在画面上少动了多少，镜头就要多转多少。平时和瞄准时不同，进入瞄准后重新量</summary>
+    internal (double X, double Y) Scale { get; set; } = (1, 1);
 
     /// <summary>
     /// 记住转动前的画面
@@ -65,10 +77,11 @@ internal sealed class TargetTracker : IDisposable
     {
         (double Turn, double Pitch)? best = null;
         double bestWeight = 0, bestZoom = 1;
+        _patches = AimPatches;
         foreach (var zoom in (double[])[1, 1.1, 1.2, 1.35, 1.5])
         {
             _zoom = zoom;
-            var found = Locate(after, 0, 0, out var weight);
+            var found = Locate(after, 0, 0, null, out var weight);
             if (found is not null && weight > bestWeight)
             {
                 (best, bestWeight, bestZoom) = (found, weight, zoom);
@@ -85,13 +98,14 @@ internal sealed class TargetTracker : IDisposable
     /// <param name="after">转动后的画面</param>
     /// <param name="turn">估计目标现在在正中右侧多少度</param>
     /// <param name="pitch">估计目标现在在正中上方多少度</param>
+    /// <param name="isExpected">已经量出目标会动多少时，只认符合的位置。目标旁边远近不同的东西动得不一样多</param>
     /// <returns>目标相对画面正中的角度，向右、向上为正；找不到或被挡住时为 null</returns>
-    internal (double Turn, double Pitch)? Locate(Mat after, double turn, double pitch)
+    internal (double Turn, double Pitch)? Locate(Mat after, double turn, double pitch, Func<(double Turn, double Pitch), bool>? isExpected = null)
     {
-        return Locate(after, turn, pitch, out _);
+        return Locate(after, turn, pitch, isExpected, out _);
     }
 
-    private (double Turn, double Pitch)? Locate(Mat after, double turn, double pitch, out double total)
+    private (double Turn, double Pitch)? Locate(Mat after, double turn, double pitch, Func<(double Turn, double Pitch), bool>? isExpected, out double total)
     {
         // 先变换成预期的样子，近边缘处的拉伸才不会影响匹配
         var (centerX, centerY) = ToPoint(turn, pitch);
@@ -105,7 +119,7 @@ internal sealed class TargetTracker : IDisposable
 
         var bounds = new Rect(new Point(0, 0), FrameSize);
         var votes = new List<(double X, double Y, double Weight)>();
-        foreach (var (size, offset) in Patches)
+        foreach (var (size, offset) in _patches)
         {
             for (var i = 0; i < 9; i++)
             {
@@ -139,14 +153,32 @@ internal sealed class TargetTracker : IDisposable
         // 认错的小块会散落各处，认对的会聚在一起
         var group = FindLargestGroup(votes);
         total = group.Sum(v => v.Weight);
-        if (group.Count < 8 || total < 2 * FindLargestGroup(votes.Except(group).ToList()).Sum(v => v.Weight))
+        if (isExpected is null)
         {
-            return null;
+            var isClear = group.Count >= _patches.Length * 2 && total >= 2 * FindLargestGroup(votes.Except(group).ToList()).Sum(v => v.Weight);
+            return isClear ? GetPlace(group) : null;
         }
 
-        var x = centerX + group.Sum(v => v.X * v.Weight) / total;
-        var y = centerY + group.Sum(v => v.Y * v.Weight) / total;
-        return ToAngles(x - FrameSize.Width / 2.0, FrameSize.Height / 2.0 - y, Focal);
+        for (; group.Count >= 6; group = FindLargestGroup(votes))
+        {
+            var place = GetPlace(group);
+            if (isExpected(place))
+            {
+                return place;
+            }
+
+            votes = votes.Except(group).ToList();
+        }
+
+        return null;
+
+        (double Turn, double Pitch) GetPlace(List<(double X, double Y, double Weight)> votesForPlace)
+        {
+            var weight = votesForPlace.Sum(v => v.Weight);
+            var x = centerX + votesForPlace.Sum(v => v.X * v.Weight) / weight;
+            var y = centerY + votesForPlace.Sum(v => v.Y * v.Weight) / weight;
+            return ToAngles(x - FrameSize.Width / 2.0, FrameSize.Height / 2.0 - y, Focal);
+        }
     }
 
     private static (double X, double Y) ToPoint(double turn, double pitch)

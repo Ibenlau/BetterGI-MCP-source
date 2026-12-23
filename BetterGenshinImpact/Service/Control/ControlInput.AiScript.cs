@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.Observation;
 using Newtonsoft.Json.Linq;
@@ -43,6 +44,19 @@ internal static partial class ControlInput
         var index = Parse<ControlAiScriptSnapRequest>(data).Index;
         Require(index >= 0, "index 应为 0 或正整数。");
         return index;
+    }
+
+    /// <summary>读取录制的参数。名称以后要用作文件名</summary>
+    internal static ControlRecordRequest ReadRecord(JToken? data)
+    {
+        var request = data is null or { Type: JTokenType.Null } ? new ControlRecordRequest() : Parse<ControlRecordRequest>(data);
+        Require(request.Message is not { Length: > 300 }, "message 不超过 300 字。");
+        if (!string.IsNullOrWhiteSpace(request.Name))
+        {
+            CheckAiScriptName(request.Name);
+        }
+
+        return request;
     }
 
     /// <summary>核对 AI 脚本和附带内容的名称，它也是文件名</summary>
@@ -168,10 +182,32 @@ internal static partial class ControlInput
                 return step with { Seconds = Clamp("seconds", step.Seconds, 0.05, 5, notes) };
 
             case GameActionKinds.Path:
-                return step with { File = CheckAsset(step.File, ".json", check.Assets.Paths, id, "路线") };
+                Require(step.Until is null or { Scene: not null, Prompt: null, Text: null, Image: null }, $"第 {id} 步：path 的 until 只能给 scene。");
+                return step with
+                {
+                    File = CheckAsset(step.File, ".json", check.Assets.Paths, id, "路线"),
+                    Seconds = Clamp("seconds", step.Seconds, 10, 1800, notes),
+                    Until = step.Until is { } stop ? CheckCondition(stop, id, check) : null
+                };
 
             case GameActionKinds.Call:
                 return ExpandCommand(step, id, inRepeat, check);
+
+            case GameActionKinds.Talk:
+                Require(step.Choices is null || (step.Choices.Count <= 50 && step.Choices.All(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 60)),
+                    $"第 {id} 步：choices 最多 50 项，每项 1 到 60 字。");
+                return step with { Seconds = Clamp("seconds", step.Seconds, 1, 600, notes) };
+
+            case GameActionKinds.Climb:
+                Require(step.YawDeg is not null, $"第 {id} 步：climb 要给 yawDeg，写正对着墙的方位。");
+                Require((step.Approach ?? []).Concat(step.Leave ?? []).Append(step.Top).All(x => x is null || (Enum.IsDefined(typeof(MapTypes), x.Map ?? string.Empty) && double.IsFinite(x.X) && double.IsFinite(x.Y))),
+                    $"第 {id} 步：top、approach 和 leave 里的每一点都要给 map、x、y，map 只能是 {string.Join("、", Enum.GetNames<MapTypes>())}。");
+                Require(new[] { step.Approach, step.Leave }.All(x => x is null || (x.Count is > 0 and <= 100 && x.All(point => point is not null))), $"第 {id} 步：approach 和 leave 要给 1 到 100 个点。");
+                return step with { YawDeg = Wrap("yawDeg", step.YawDeg, 0, 360, notes), Seconds = Clamp("seconds", step.Seconds, 3, 180, notes) };
+
+            case GameActionKinds.FollowGuide:
+                // 脚本里可以一次走得比单个动作久
+                return step with { Seconds = Clamp("seconds", step.Seconds ?? 60, 5, 180, notes) };
 
             case GameActionKinds.Handoff:
                 Require(place == StepPlace.Top, $"第 {id} 步：handoff 只能写在最外层，不能放进 repeat 或指令，否则接不上后面的步骤。");

@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.GameTask;
+using BetterGenshinImpact.Service.Control;
 using BetterGenshinImpact.View.Windows;
 
 namespace BetterGenshinImpact.ViewModel.Pages.View;
@@ -34,5 +35,11 @@ public sealed class InferenceSettingsInteraction : IInferenceSettingsInteraction
             "推理设置", MessageBoxButton.YesNo, ThemedMessageBox.MessageBoxIcon.Question) == MessageBoxResult.Yes;
     }
 
-    public void Restart() => SystemControl.RestartApplication([], graceful: true);
+    public void Restart()
+    {
+        if (RecordingService.Instance.ConfirmExit())
+        {
+            SystemControl.RestartApplication([], graceful: true);
+        }
+    }
 }

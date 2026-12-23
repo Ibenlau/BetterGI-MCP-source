@@ -50,6 +50,8 @@ public partial class PathExecutor
     public int SuccessFight = 0;
     //路径追踪完全走完所有路径结束的标识
     public bool SuccessEnd = false;
+    /// <summary>到底走完没有。放弃了的，上面的 SuccessEnd 也会是 true</summary>
+    internal RouteResult Route { get; } = new();
     private PathingPartyConfig? _partyConfig;
     private CancellationToken ct;
     private PathExecutorSuspend pathExecutorSuspend;
@@ -171,6 +173,7 @@ public partial class PathExecutor
         foreach (var waypoints in waypointsList) // 按传送点分割的路径
         {
             CurWaypoints = (waypointsList.FindIndex(wps => wps == waypoints), waypoints);
+            Route.StartPart();
             for (var i = 0; i < RetryTimes; i++)
             {
                 try
@@ -244,6 +247,7 @@ public partial class PathExecutor
                         }
                     }
 
+                    Route.FinishPart();
                     if (waypoints == waypointsList.Last())
                     {
                         SuccessEnd = true;
@@ -253,6 +257,7 @@ public partial class PathExecutor
                 catch (HandledException handledException)
                 {
                     SuccessEnd = true;
+                    Route.EndEarly(handledException);
                     break;
                 }
                 catch (NormalEndException normalEndException)
@@ -303,6 +308,7 @@ public partial class PathExecutor
                 }
             }
 
+            Route.LeavePart();
         }
     }
 
@@ -846,12 +852,12 @@ public partial class PathExecutor
                     {
                         if (position == new Point2f())
                         {
-                            throw new HandledException("重试多次后，当前点位无法被识别，放弃此路径！");
+                            throw new RouteGivenUpException("重试多次后，当前点位无法被识别，放弃此路径！");
                         }
                         else
                         {
                             Logger.LogWarning($"距离过远（{position.X},{position.Y}）->（{waypoint.X},{waypoint.Y}）={distance}，重试多次后仍然失败，放弃此路径点！");
-                            throw new HandledException("目标距离过远，可能是当前点位无法识别，放弃此路径！");
+                            throw new RouteGivenUpException("目标距离过远，可能是当前点位无法识别，放弃此路径！");
                         }
                     }
                     else

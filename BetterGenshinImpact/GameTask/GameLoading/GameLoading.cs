@@ -72,7 +72,7 @@ public class GameLoadingTrigger : ITaskTrigger
         if ((DateTime.Now - _prevExecuteTime).TotalMilliseconds <= 2000)
         {
             // “点击进入”每 2 秒明暗一轮，只有最亮的一小段认得出。也 2 秒看一次会一直碰上暗的时候，所以中间补看按钮
-            if ((DateTime.Now - _prevButtonCheckTime).TotalMilliseconds >= 300)
+            if (_config.EnhancedEnterGameEnabled && (DateTime.Now - _prevButtonCheckTime).TotalMilliseconds >= 300)
             {
                 _prevButtonCheckTime = DateTime.Now;
                 if (TryClickEnterGame(content))
@@ -234,7 +234,7 @@ public class GameLoadingTrigger : ITaskTrigger
         {
             // 游戏按鼠标的真实位置判断点在哪，只发点击消息时，鼠标停在画面外或按钮外就点不动。
             // 游戏不在前台时不动用户的鼠标；网页版不看真实鼠标，也照旧
-            if (TaskContext.Instance().Runtime?.Window is { RequiresForeground: true } && SystemControl.IsGenshinImpactActive())
+            if (_config.EnhancedEnterGameEnabled && TaskContext.Instance().Runtime?.Window is { RequiresForeground: true } && SystemControl.IsGenshinImpactActive())
             {
                 ra.Move();
             }

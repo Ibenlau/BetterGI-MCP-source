@@ -45,6 +45,22 @@ internal static class ActionTools
         await guard.DelayAsync(TimeSpan.FromMilliseconds(80)).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// 边做边看画面时用：这一帧没截到就返回 null，由调用方跳过、下一帧再看。
+    /// 让异常传出去的话，看画面的那个任务会悄悄退出，后面再也没人看
+    /// </summary>
+    internal static FrameState? TryReadState(this IActionGame game)
+    {
+        try
+        {
+            return game.ReadState();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     /// <summary>每隔一小会儿看一次画面，直到符合条件</summary>
     /// <returns>是否等到</returns>
     internal static async Task<bool> WaitUntilAsync(this IActionGame _, Func<bool> condition, TimeSpan timeout, ActionGuard guard)
@@ -75,6 +91,12 @@ internal static class ActionTools
     internal static bool IsViewChanged(byte[] first, byte[] second)
     {
         return first.Length != second.Length || CountChanged(first, second) > first.Length * 3 / 10;
+    }
+
+    /// <summary>爬墙时有没有往上走。实机量过：被挡住时不到 4% 的格子变化，在爬时 20% 以上</summary>
+    internal static bool IsClimbing(byte[] first, byte[] second)
+    {
+        return first.Length != second.Length || CountChanged(first, second) > first.Length / 10;
     }
 
     private static int CountChanged(byte[] first, byte[] second)

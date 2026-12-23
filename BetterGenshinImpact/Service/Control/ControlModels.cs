@@ -57,6 +57,18 @@ internal static class ControlOperations
 
     /// <summary>取最近一次 AI 脚本运行时截下的一张图</summary>
     internal const string AiScriptSnap = "aiscript.snap";
+
+    /// <summary>开始自动录制。只看画面，不操控</summary>
+    internal const string RecordStart = "record.start";
+
+    /// <summary>在录制中标记：这里回放时要停下来处理</summary>
+    internal const string RecordMark = "record.mark";
+
+    /// <summary>停止录制并整理成脚本包</summary>
+    internal const string RecordStop = "record.stop";
+
+    /// <summary>用以前的原始记录重新整理一遍</summary>
+    internal const string RecordRebuild = "record.rebuild";
 }
 
 /// <summary>
@@ -88,7 +100,7 @@ internal sealed class ControlStatus
     /// <summary>配置组里正在执行的脚本名称</summary>
     public string? Project { get; init; }
 
-    /// <summary>由控制口临时运行的路线、脚本或数背包。没有运行过为 null，结束后保留到下一次运行</summary>
+    /// <summary>由控制口启动的路线、脚本、数背包或配置组。没有运行过为 null，结束后保留到下一次运行</summary>
     public ControlRun? Run { get; init; }
 
     /// <summary>由控制口订阅采集路线的情况。没有订阅过为 null，结束后保留到下一次</summary>
@@ -97,11 +109,29 @@ internal sealed class ControlStatus
     /// <summary>截图器是否已启动并绑定游戏</summary>
     public bool GameAttached { get; init; }
 
+    /// <summary>BetterGI 是否以管理员权限运行</summary>
+    public bool Elevated { get; init; }
+
+    /// <summary>游戏的权限比 BetterGI 高，按键、鼠标都送不进去。要用户退出 BetterGI，用管理员权限重新打开</summary>
+    public bool InputBlocked { get; init; }
+
     /// <summary>用户是否允许操控角色。急停后为 false，只有用户能在首页重新打开</summary>
     public bool ActionsAllowed { get; init; }
 
-    /// <summary>用户是否打开了完全访问模式。只能看，控制口不能改</summary>
+    /// <summary>用户给 AI 选了哪一档权限：restricted、partial、full。只能看，控制口不能改</summary>
+    public string? AccessLevel { get; init; }
+
+    /// <summary>是不是完全访问。旧的 MCP 服务端只认这一项</summary>
     public bool FullAccess { get; init; }
+
+    /// <summary>用户是否允许 AI 启动带命令的配置组。只能看，控制口不能改</summary>
+    public bool CommandGroupsAllowed { get; init; }
+
+    /// <summary>自动录制的情况</summary>
+    public ControlRecording? Recording { get; init; }
+
+    /// <summary>是否有人值守。false 时 AI 拿不准也不要问用户，自己查清楚再决定；true 时可以问。只能看，控制口不能改</summary>
+    public bool Attended { get; init; }
 
     /// <summary>动作正按住的键</summary>
     public IReadOnlyList<string> HeldKeys { get; init; } = [];
@@ -179,15 +209,18 @@ internal sealed class ControlInventoryCountRequest
 }
 
 /// <summary>
-/// 一次临时运行的情况
+/// 控制口启动的一次运行的情况
 /// </summary>
 internal sealed record ControlRun
 {
     /// <summary>编号，每次运行递增，BetterGI 重启后重新计数</summary>
     public long Id { get; init; }
 
-    /// <summary>pathing 路线，javascript 脚本，inventory 数背包</summary>
+    /// <summary>pathing 路线，javascript 脚本，inventory 数背包，ai_script AI 脚本，group 配置组</summary>
     public string Kind { get; init; } = string.Empty;
+
+    /// <summary>配置组：名称</summary>
+    public string? Group { get; init; }
 
     /// <summary>是否还在运行</summary>
     public bool Running { get; init; }
@@ -198,8 +231,11 @@ internal sealed record ControlRun
     /// <summary>没能执行的原因</summary>
     public string? Problem { get; init; }
 
-    /// <summary>运行结束后，每条路线或脚本的结果</summary>
+    /// <summary>运行结束后，每条路线或脚本的结果。配置组超过 100 项时只列没成功的，最多 100 项，总数看 <see cref="Counts"/></summary>
     public IReadOnlyList<ControlRunResult>? Results { get; init; }
+
+    /// <summary>配置组：运行结束后，成功、失败和没跑的各有多少项</summary>
+    public ControlRunCounts? Counts { get; init; }
 
     /// <summary>数背包结束后，每种物品的数量</summary>
     public IReadOnlyList<ControlItemCount>? Items { get; init; }
@@ -228,9 +264,18 @@ internal sealed record ControlRun
     /// <summary>AI 脚本：运行了多少秒</summary>
     public double? Seconds { get; init; }
 
-    /// <summary>AI 脚本：读文件时检查出的调整</summary>
+    /// <summary>要让 AI 知道的说明：AI 脚本读文件时检查出的调整，跑过哪些路线没能存下来等</summary>
     public IReadOnlyList<string>? Notes { get; init; }
 }
+
+/// <summary>
+/// 配置组里各项的总数，不含停用的
+/// </summary>
+/// <param name="Total">一共多少项</param>
+/// <param name="Succeeded">成功</param>
+/// <param name="Failed">失败，或跑到一半被停下</param>
+/// <param name="NotRun">没有跑：没轮到，或按配置组的规则跳过</param>
+internal sealed record ControlRunCounts(int Total, int Succeeded, int Failed, int NotRun);
 
 /// <summary>
 /// 一次订阅采集路线的情况
@@ -252,7 +297,7 @@ internal sealed record ControlSubscription
     /// <summary>没能完成的原因</summary>
     public string? Problem { get; init; }
 
-    /// <summary>这次新订阅的分类。原来就有路线的分类不动，所以可能是空的</summary>
+    /// <summary>这次新订阅的分类。原来就有路线的，和下载期间用户自己加了路线的，都不动，所以可能是空的</summary>
     public IReadOnlyList<string> Added { get; init; } = [];
 }
 
@@ -401,7 +446,7 @@ internal sealed record ControlReply(InstanceIpcEnvelope Envelope, Action? AfterS
 /// <summary>
 /// 可以原样告诉客户端的失败
 /// </summary>
-internal sealed class ControlException(string code, string message) : Exception(message)
+internal sealed class ControlException(string code, string message, Exception? innerException = null) : Exception(message, innerException)
 {
     /// <summary>供程序判断的错误码</summary>
     internal string Code { get; } = code;

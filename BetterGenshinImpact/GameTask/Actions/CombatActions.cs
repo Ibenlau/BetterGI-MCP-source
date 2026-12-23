@@ -14,6 +14,12 @@ internal sealed class CombatActions(IActionGame game, CameraActions camera)
     private static readonly GIActions[] SwitchMembers =
         [GIActions.SwitchMember1, GIActions.SwitchMember2, GIActions.SwitchMember3, GIActions.SwitchMember4];
 
+    /// <summary>
+    /// 进入瞄准后最多看几次画面。一进瞄准就自动开始蓄力，蓄满时的特效会盖住整个画面约半秒，
+    /// 正好赶上就找不到目标（2026-12-23 夜兰实机遇到），要等它散开再看
+    /// </summary>
+    private const int MaxAimLooks = 6;
+
     internal async Task ElementalSightAsync(TimeSpan duration, ActionGuard guard, GameActionOutcome outcome)
     {
         var key = game.RequireKey(GIActions.ElementalSight);
@@ -74,17 +80,39 @@ internal sealed class CombatActions(IActionGame game, CameraActions camera)
         {
             // 进入瞄准时镜头会换位置，还会自己偏几度，要再校正一次
             bool? centered = null;
-            using (var frame = game.ReadGrayFrame())
+            var isSeen = false;
+            tracker.Scale = (1, 1);
+            for (var i = 0; i < MaxAimLooks; i++)
             {
-                if (tracker.LocateZoomed(frame) is { } error)
+                if (i > 0)
                 {
-                    centered = Math.Max(Math.Abs(error.Turn), Math.Abs(error.Pitch)) <= CameraActions.CenterTolerance
-                               || await camera.CenterAsync(tracker, error, camera.AimGain, guard).ConfigureAwait(false) == true;
+                    await guard.DelayAsync(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
                 }
+
+                using var frame = game.ReadGrayFrame();
+                if (tracker.LocateZoomed(frame) is not { } error)
+                {
+                    continue;
+                }
+
+                isSeen = true;
+                if (Math.Max(Math.Abs(error.Turn), Math.Abs(error.Pitch)) <= CameraActions.CenterTolerance)
+                {
+                    centered = true;
+                    break;
+                }
+
+                // 挪的时候特效可能盖上来，只能推算挪了多少，所以挪完要再看一次才算数
+                centered = await camera.CenterAsync(tracker, error, camera.AimGain, guard).ConfigureAwait(false) == false ? false : null;
             }
 
             outcome.Details["centered"] = centered;
-            if (centered is null && outcome.Details["yawAfter"] is double targetYaw && await camera.ReadYawAsync(guard).ConfigureAwait(false) is { } yaw)
+            if (centered != true)
+            {
+                outcome.Warn("进入瞄准后没能确认准星对准了目标，这一箭可能射偏。看射出前的画面，按准星和目标的偏差修正坐标再射。");
+            }
+
+            if (!isSeen && outcome.Details["yawAfter"] is double targetYaw && await camera.ReadYawAsync(guard).ConfigureAwait(false) is { } yaw)
             {
                 // 画面上找不到目标时，至少把方位转回来
                 await camera.TurnToAsync(yaw, targetYaw, camera.AimGain, guard).ConfigureAwait(false);

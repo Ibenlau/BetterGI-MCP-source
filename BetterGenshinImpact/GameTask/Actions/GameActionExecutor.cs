@@ -23,10 +23,13 @@ internal sealed class GameActionExecutor
     private readonly IActionGame _game;
     private readonly CameraActions _camera;
     private readonly MovementActions _movement;
+    private readonly WalkActions _walk;
     private readonly CombatActions _combat;
     private readonly UiActions _ui;
     private readonly ClockActions _clock;
     private readonly TaskActions _tasks;
+    private readonly TalkActions _talk;
+    private readonly GuideActions _guide;
     private ActionGuard? _guard;
 
     internal GameActionExecutor(IActionGame game)
@@ -34,10 +37,13 @@ internal sealed class GameActionExecutor
         _game = game;
         _camera = new CameraActions(game);
         _movement = new MovementActions(game);
+        _walk = new WalkActions(game, _camera);
         _combat = new CombatActions(game, _camera);
         _ui = new UiActions(game);
         _clock = new ClockActions(game);
         _tasks = new TaskActions(game);
+        _talk = new TalkActions(game, _ui);
+        _guide = new GuideActions(game, _camera, _movement);
     }
 
     /// <summary>正按住的键</summary>
@@ -63,6 +69,7 @@ internal sealed class GameActionExecutor
     {
         var outcome = new GameActionOutcome();
         var timeout = action.Kind is GameActionKinds.SetTime or GameActionKinds.Fight or GameActionKinds.Teleport or GameActionKinds.Sequence
+                or GameActionKinds.FollowGuide
             ? LongActionTimeout
             : ActionTimeout;
         using (var guard = new ActionGuard(_game, timeout, disconnected))
@@ -131,44 +138,43 @@ internal sealed class GameActionExecutor
     }
 
     /// <summary>附上警告后执行。界面识别可能出错，所以除了消耗资源的点击，其余只提醒不阻拦</summary>
-    private Task PerformAsync(GameAction action, FrameState before, ActionGuard guard, GameActionOutcome outcome)
+    private async Task PerformAsync(GameAction action, FrameState before, ActionGuard guard, GameActionOutcome outcome)
     {
         foreach (var note in action.Notes.Concat(SceneAdvice.Get(action, before)))
         {
             outcome.Warn(note);
         }
 
-        // 左键在界面里就是点击，同样要拦下消耗资源的操作。
-        // 弹窗刚出来时主界面的图标还在，会被认成在操控角色，但这时光标已经出现了
-        if (action.Kind is GameActionKinds.Attack or GameActionKinds.AimShot)
+        var isPlaying = ClickSafety.IsPlaying(_game, before);
+        // 左键在界面里就是点击，同样要拦下消耗资源的操作
+        if (!isPlaying && action.Kind is (GameActionKinds.Attack or GameActionKinds.AimShot))
         {
-            var isPlaying = before.Scene.IsPlaying();
-            if (!isPlaying || _game.IsCursorVisible())
+            if (_game.GetCursor() is { } cursor)
             {
-                if (_game.GetCursor() is { } cursor)
-                {
-                    ClickSafety.EnsureAllowed(_game, cursor.X, cursor.Y);
-                }
-                else if (!isPlaying)
-                {
-                    throw ClickSafety.Covered(_game);
-                }
+                await ClickSafety.EnsureAllowedAsync(_game, cursor.X, cursor.Y, guard).ConfigureAwait(false);
+            }
+            else if (!before.Scene.IsPlaying())
+            {
+                throw ClickSafety.Covered(_game);
             }
         }
 
-        if (action.Kind is GameActionKinds.Interact or GameActionKinds.Cast or GameActionKinds.UseSpecial or GameActionKinds.Jump
-                or GameActionKinds.Drop or GameActionKinds.AimShot or GameActionKinds.Press
-            && !before.Scene.IsPlaying() && before.Scene != FrameScenes.Dialog)
+        // 边走边跳按的也是空格
+        if (!isPlaying && before.Scene != FrameScenes.Dialog
+            && (action is { Kind: GameActionKinds.Move, Jump: true }
+                || action.Kind is GameActionKinds.Interact or GameActionKinds.Cast or GameActionKinds.UseSpecial or GameActionKinds.Jump
+                    or GameActionKinds.Drop or GameActionKinds.AimShot or GameActionKinds.Press))
         {
-            ClickSafety.EnsureKeyAllowed(_game);
+            await ClickSafety.EnsureKeyAllowedAsync(_game, guard).ConfigureAwait(false);
         }
 
-        return action.Kind switch
+        await (action.Kind switch
         {
             GameActionKinds.Look => _camera.LookAsync(action.TurnDeg, action.YawDeg, action.PitchDeg, guard, outcome),
             GameActionKinds.LookAt => _camera.LookAtAsync(action.X!.Value, action.Y!.Value, guard, outcome),
             GameActionKinds.LookAround => _camera.LookAroundAsync(guard, outcome),
             GameActionKinds.Move => _movement.MoveAsync(action, before, guard, outcome),
+            GameActionKinds.Climb => ClimbAsync(action, guard, outcome),
             GameActionKinds.Jump => _movement.JumpAsync(action.Glide, guard),
             GameActionKinds.Drop => guard.PressAsync(_game.RequireKey(GIActions.Drop), ActionTools.TapDuration),
             GameActionKinds.Interact => _ui.InteractAsync(before, guard, outcome),
@@ -191,13 +197,35 @@ internal sealed class GameActionExecutor
             GameActionKinds.Fight => _tasks.FightAsync(action, guard, outcome),
             GameActionKinds.Teleport => _tasks.TeleportAsync(action, guard, outcome),
             GameActionKinds.Path => _tasks.FollowPathAsync(action, guard, outcome),
+            GameActionKinds.Talk => _talk.TalkAsync(action, guard, outcome),
+            GameActionKinds.FollowGuide => _guide.FollowAsync(action, guard, outcome),
             // 字母和数字的键码就是大写字符本身
             GameActionKinds.Press => guard.PressAsync((User32.VK)char.ToUpperInvariant(action.Key![0]),
                 action.Seconds is null ? ActionTools.TapDuration : action.SecondsOr(0)),
             GameActionKinds.Sequence => RunStepsAsync(action.Steps!, before, guard, outcome),
             GameActionKinds.Wait => guard.DelayAsync(action.SecondsOr(1)),
             _ => throw new InvalidOperationException($"未处理的动作：{action.Kind}")
-        };
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>先走准到墙根，正对着墙再爬：斜着蹭会顶在突出来的梁下面</summary>
+    private async Task ClimbAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome)
+    {
+        if (action.Approach is { Count: > 0 } points)
+        {
+            await _walk.ApproachAsync(points, action.YawDeg!.Value, guard, outcome).ConfigureAwait(false);
+        }
+
+        await _camera.LookAsync(null, action.YawDeg, null, guard, outcome).ConfigureAwait(false);
+        if (outcome.StopReason is null)
+        {
+            await _movement.ClimbAsync(action, guard, outcome).ConfigureAwait(false);
+        }
+
+        if (outcome.StopReason is null && action.Leave is { Count: > 0 } after && !await _walk.FollowAsync(after, false, guard).ConfigureAwait(false))
+        {
+            outcome.Fail("爬上去了，但上面的头几步没走到，可能掉下去了，或者被挡住了。看画面走到下一步开始的地方，再接着跑。");
+        }
     }
 
     /// <summary>

@@ -4,17 +4,15 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows;
 using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Logging;
-using Newtonsoft.Json;
 
 namespace BetterGenshinImpact.Service.Control;
 
 /// <summary>
-/// 替用户订阅采集路线。更新仓库和导入都用脚本仓库原有的方法，与用户在界面上订阅结果一致。
+/// 替用户订阅采集路线。更新仓库用脚本仓库原有的方法；导入只添不删，用户自己的路线不会丢。
 /// 只下载文件，不操控角色，所以不占用任务锁，也不看急停
 /// </summary>
 internal sealed class ControlRouteSubscriber(ILogger logger)
@@ -29,15 +27,11 @@ internal sealed class ControlRouteSubscriber(ILogger logger)
     /// <summary>正在进行的，或最近一次的结果</summary>
     internal ControlSubscription? Current => _current;
 
-    /// <summary>还没有路线的分类。导入会先清空原文件夹，所以已有路线的分类一律不动</summary>
-    internal static IReadOnlyList<string> GetMissing(string pathingRoot)
-    {
-        return Categories.Where(x =>
-        {
-            var folder = Path.Combine(pathingRoot, x);
-            return !Directory.Exists(folder) || !Directory.EnumerateFiles(folder, "*.json", SearchOption.AllDirectories).Any();
-        }).ToList();
-    }
+    /// <summary>
+    /// 还没有路线的分类。已有路线的一律不动，也不订阅：订阅以后，用户在脚本仓库里更新时会清空它
+    /// </summary>
+    internal static IReadOnlyList<string> GetMissing(string pathingRoot) =>
+        Categories.Where(x => RouteFolder.IsMissing(Path.Combine(pathingRoot, x))).ToList();
 
     /// <summary>开始订阅，立即返回，结果从 <see cref="Current"/> 看</summary>
     internal ControlSubscription Start()
@@ -100,17 +94,24 @@ internal sealed class ControlRouteSubscriber(ILogger logger)
 
             cancellationToken.ThrowIfCancellationRequested();
             _current = started with { Progress = "正在导入路线" };
-            // 一次导入几类时，每导完一类都会把还没导入的从订阅记录里清掉，所以一类一类来
-            foreach (var path in missing.Select(x => JsonConvert.SerializeObject(new[] { $"pathing/{x}" })))
+            var added = new List<string>();
+            foreach (var name in missing)
             {
-                // 导入时会弹出界面提示，要在 UI 线程调用
-                await Application.Current.Dispatcher.InvokeAsync(() => ScriptRepoUpdater.Instance.ImportScriptFromPathJson(path)).Task.Unwrap().ConfigureAwait(false);
+                if (await Task.Run(() => ScriptRepoUpdater.Instance.AddRouteFolderAsync($"pathing/{name}"), CancellationToken.None).ConfigureAwait(false))
+                {
+                    added.Add(name);
+                }
             }
 
             var left = GetMissing(MapPathingViewModel.PathJsonPath);
+            if (missing.Except(added).Except(left).ToList() is { Count: > 0 } kept)
+            {
+                logger.LogInformation("控制口：下载期间 {Names} 里有了路线，没有改动", string.Join("、", kept));
+            }
+
             finished = finished with
             {
-                Added = missing.Except(left).ToList(),
+                Added = added,
                 Problem = left.Count > 0 ? $"脚本仓库里没有找到：{string.Join("、", left)}" : null
             };
             logger.LogInformation("控制口：已订阅 {Names}", string.Join("、", finished.Added));

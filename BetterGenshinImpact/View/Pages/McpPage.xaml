@@ -49,23 +49,185 @@
                              IsChecked="{Binding ActionPermission.IsAllowed, Mode=TwoWay}" />
         </ui:CardControl>
 
+        <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon Chat24}">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body"
+                                  Text="{i18n:T 有人值守}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 现在是无人值守：AI 拿不准时自己查、自己决定，不来问你}"
+                                  TextWrapping="Wrap"
+                                  Visibility="{Binding Attendance.IsAttended, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 现在是有人值守：AI 拿不准时可以来问你}"
+                                  TextWrapping="Wrap"
+                                  Visibility="{Binding Attendance.IsAttended, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch Margin="0,0,36,0"
+                             IsChecked="{Binding Attendance.IsAttended, Mode=TwoWay}" />
+        </ui:CardControl>
+
         <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon ShieldTask24}">
             <ui:CardControl.Header>
                 <StackPanel>
                     <ui:TextBlock FontTypography="Body"
-                                  Text="{i18n:T 完全访问模式}"
+                                  Text="{i18n:T AI 点击与按键拦截级别}"
                                   TextWrapping="Wrap" />
-                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 没开启：祈愿、购买、消耗这类按钮会拦下，留给你自己点}"
-                                  TextWrapping="Wrap"
-                                  Visibility="{Binding FullAccess.IsEnabled, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
-                    <ui:TextBlock Foreground="{ui:ThemeResource SystemFillColorCriticalBrush}"
-                                  Text="{i18n:T 已开启：AI 可以点击祈愿、购买、消耗和分解等任何按钮。要关闭，点下面的“打开设置窗口”}"
-                                  TextWrapping="Wrap"
-                                  Visibility="{Binding FullAccess.IsEnabled, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource SystemFillColorCautionBrush}"
+                                  Text="{i18n:T 仅拦截 AI 自己发起的点击和按键（含 AI 脚本）；现成 JS 脚本、键鼠宏和配置组内部点击不经此拦截，三档都能直接运行。只让 AI 跑你信得过的脚本}"
+                                  TextWrapping="Wrap" />
+                    <RadioButton Margin="0,8,0,0"
+                                 GroupName="AiAccess"
+                                 IsChecked="{Binding IsRestricted, Mode=TwoWay}">
+                        <StackPanel>
+                            <ui:TextBlock FontTypography="Body"
+                                          Text="{i18n:T 限制}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          Text="{i18n:T 祈愿、购买、消耗这类按钮都拦下，留给你自己点}"
+                                          TextWrapping="Wrap" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Margin="0,8,0,0"
+                                 GroupName="AiAccess"
+                                 IsChecked="{Binding IsPartial, Mode=TwoWay}">
+                        <StackPanel>
+                            <ui:TextBlock FontTypography="Body"
+                                          Text="{i18n:T 部分访问}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          Text="{i18n:T 另外允许日常消耗：原粹树脂、浓缩树脂、合成、锻造、升天赋、突破。祈愿、购买、分解、强化、精炼仍然拦下；确认框里写着智识之冕、武器原胚等稀缺材料，或一次要花超过 10 万摩拉的，也拦下}"
+                                          TextWrapping="Wrap" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Margin="0,8,0,0"
+                                 GroupName="AiAccess"
+                                 IsChecked="{Binding IsFull, Mode=TwoWay}">
+                        <StackPanel>
+                            <ui:TextBlock FontTypography="Body"
+                                          Text="{i18n:T 完全访问}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Foreground="{ui:ThemeResource SystemFillColorCriticalBrush}"
+                                          Text="{i18n:T 放开强化、精炼、购买等按钮；仍拦截充值、抽卡、销毁与账号操作。仅本次运行有效，下次打开要重新选}"
+                                          TextWrapping="Wrap" />
+                        </StackPanel>
+                    </RadioButton>
                 </StackPanel>
             </ui:CardControl.Header>
         </ui:CardControl>
+
+        <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon DeveloperBoard24}">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body"
+                                  Text="{i18n:T 允许 AI 启动带命令的配置组}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 配置组里的命令会以管理员权限在这台电脑上运行。关着时，AI 启动这样的配置组会被拒绝；你自己启动的和没有命令的配置组不受影响}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 有两种情况这个开关管不到：AI 自己带着配置组打开 BetterGI，而你在 Windows 弹出的提示里点了“是”；AI 改了配置组，之后你自己启动它。这两种情况下，里面的命令照样会运行}"
+                                  TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch Margin="0,0,36,0"
+                             IsChecked="{Binding AllowsCommands, Mode=TwoWay}" />
+        </ui:CardControl>
+
+        <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon Key24}">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body"
+                                  Text="{i18n:T 加强自动开门}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 这里和官方版不同。登录页的“点击进入”忽明忽暗，官方版每 2 秒看一次，常常认不出，鼠标不在按钮上时也点不动。打开后看得更勤，点之前先把鼠标移到按钮上。关掉就和官方版一样。只在首页的“自动进入游戏”打开时有用}"
+                                  TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch Margin="0,0,36,0"
+                             IsChecked="{Binding StartConfig.EnhancedEnterGameEnabled, Mode=TwoWay}" />
+        </ui:CardControl>
+
+        <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon Record24}">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body"
+                                  Text="{i18n:T 自动录制（测试中）}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 你玩一遍，自动记下路线、对话和战斗，存成能回放的脚本。只看游戏画面，只存在这台电脑上}"
+                                  TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch Margin="0,0,36,0"
+                             IsChecked="{Binding Recording.IsEnabled, Mode=TwoWay}"
+                             IsEnabled="{Binding CanSwitchRecording}" />
+        </ui:CardControl>
+
+        <ui:CardControl Margin="0,0,0,12"
+                        Icon="{ui:SymbolIcon VideoClip24}"
+                        Visibility="{Binding Recording.IsEnabled, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body"
+                                  Text="{Binding RecordTitle}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource SystemFillColorCautionBrush}"
+                                  Text="{Binding RecordProblem}"
+                                  TextWrapping="Wrap"
+                                  Visibility="{Binding HasRecordProblem, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 最好站在传送点旁开始。切出游戏时会自动暂停，切回去接着录}"
+                                  TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:Button Margin="0,0,36,0"
+                       Command="{Binding ToggleRecordingCommand}"
+                       Content="{Binding RecordButtonText}" />
+        </ui:CardControl>
+
+        <ui:CardExpander Margin="0,0,0,12"
+                         Icon="{ui:SymbolIcon History24}"
+                         Visibility="{Binding HasSessions, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <ui:CardExpander.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body"
+                                  Text="{i18n:T 录过的}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 录下的都留着，脚本不对时可以重新整理，不用再玩一遍}"
+                                  TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardExpander.Header>
+            <ItemsControl ItemsSource="{Binding Sessions}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Margin="0,0,0,12">
+                            <ui:TextBlock FontTypography="Body"
+                                          Text="{Binding Title}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          Text="{Binding Detail}"
+                                          TextWrapping="Wrap" />
+                            <WrapPanel Margin="0,6,0,0">
+                                <ui:Button Margin="0,0,8,0"
+                                           Command="{Binding DataContext.RebuildCommand, RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}}}"
+                                           CommandParameter="{Binding}"
+                                           Content="{i18n:T 重新整理}"
+                                           Visibility="{Binding CanRebuild, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                <ui:Button Command="{Binding DataContext.DeleteMiniMapsCommand, RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}}}"
+                                           CommandParameter="{Binding}"
+                                           Content="{Binding DeleteText}"
+                                           Visibility="{Binding CanDelete, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ui:CardExpander>
 
         <ui:TextBlock Margin="0,8,0,8"
                       FontTypography="BodyStrong"
@@ -78,7 +240,7 @@
                                   Text="{i18n:T 设置}"
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                  Text="{i18n:T 接入 AI 客户端、检查哪里没配好、开关完全访问模式}"
+                                  Text="{i18n:T 接入 AI 客户端、检查哪里没配好}"
                                   TextWrapping="Wrap" />
                 </StackPanel>
             </ui:CardControl.Header>

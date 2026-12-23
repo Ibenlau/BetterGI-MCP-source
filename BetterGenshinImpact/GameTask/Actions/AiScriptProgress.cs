@@ -5,6 +5,17 @@ using System.Linq;
 namespace BetterGenshinImpact.GameTask.Actions;
 
 /// <summary>
+/// AI 脚本停在了哪里
+/// </summary>
+/// <param name="Step">第几步，与结果里的 step 相同</param>
+/// <param name="Kind">这一步的动作，见 <see cref="GameActionKinds"/></param>
+/// <param name="Reason">见 <see cref="ActionStopReasons"/></param>
+/// <param name="Code">碰到安全红线或做不到时的错误码</param>
+/// <param name="Problem">写给 AI 的说明，不是每种都有</param>
+/// <param name="Options">停在对话选项上时，屏幕上的各个选项</param>
+internal sealed record AiScriptStop(string Step, string Kind, string Reason, string? Code = null, string? Problem = null, IReadOnlyList<string>? Options = null);
+
+/// <summary>
 /// 一次 AI 脚本运行的进度和结果。执行线程写，查询状态的线程读，所以都加锁
 /// </summary>
 internal sealed class AiScriptProgress
@@ -30,6 +41,16 @@ internal sealed class AiScriptProgress
     /// <summary>没做完时，从顶层第几步接着跑</summary>
     internal int? ResumeFrom { get; set; }
 
+    /// <summary>停在哪一步、为什么。只要没做完就有，做完了的为 null</summary>
+    internal AiScriptStop? Stop { get; private set; }
+
+    /// <summary>停下了，后面的步骤不再做。套在里面的步骤先停，外面的跟着停，只记最里面那一步</summary>
+    internal void StopAt(AiScriptStop stop)
+    {
+        Stop ??= stop;
+        StopReason = Stop.Reason;
+    }
+
     /// <summary>运行了多少秒</summary>
     internal double Seconds { get; set; }
 
@@ -53,11 +74,13 @@ internal sealed class AiScriptProgress
     }
 
     /// <summary>记下做完的一步。调用之后不再修改它</summary>
-    internal void AddStep(Dictionary<string, object?> result)
+    /// <param name="result">这一步的结果</param>
+    /// <param name="isStop">脚本停在这一步。记满了也要留下，不然不知道为什么停</param>
+    internal void AddStep(Dictionary<string, object?> result, bool isStop = false)
     {
         lock (_lock)
         {
-            if (_steps.Count < MaxRecordedSteps)
+            if (isStop || _steps.Count < MaxRecordedSteps)
             {
                 _steps.Add(result);
             }

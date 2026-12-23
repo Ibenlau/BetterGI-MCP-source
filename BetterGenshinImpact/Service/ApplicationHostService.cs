@@ -11,6 +11,7 @@ using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Service.Control;
 using BetterGenshinImpact.Service.Instance;
 using Microsoft.Extensions.DependencyInjection;
 using Wpf.Ui;
@@ -143,7 +144,11 @@ public class ApplicationHostService(
                         if (cmdOptions.GroupNames.Length > 0)
                         {
                             var scheduler = App.GetService<ScriptControlViewModel>();
-                            scheduler?.OnStartMultiScriptTaskProgressAsync(cmdOptions.GroupNames);
+                            var work = scheduler?.OnStartMultiScriptTaskProgressAsync(cmdOptions.GroupNames);
+                            if (cmdOptions.IsStartedByMcp && work is not null)
+                            {
+                                ControlScriptRunner.Instance.ContinueGroup(scheduler!.ScriptGroups, work);
+                            }
                         }
                         break;
 

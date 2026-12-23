@@ -130,6 +130,54 @@ public sealed class CameraActionsTests
         Assert.Null(outcome.Details["centered"]);
     }
 
+    /// <summary>
+    /// 实际灵敏度比初始估计低得多（2026-12-23 实机约为 2.6 倍）。先量出垂直方向动得少；
+    /// 之后灵敏度学准了，垂直方向不能再补一次。
+    /// 挪了几步后画面被挡住，剩下的只能推算
+    /// </summary>
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(3, 0)]
+    [InlineData(1, 2)] // 小地图朝向晚两拍才跟上
+    public async Task LookAt_ShouldNotOvershootPitchAfterLearningGain(int visible, int yawLag)
+    {
+        using var scenery = CreateScenery();
+        var game = new FakeActionGame { Scenery = scenery, ActualCountsPerDegree = 10.5, ActualPitchCountsPerDegree = 42, YawLag = yawLag };
+        foreach (var isHidden in Enumerable.Repeat(false, visible + 1).Concat(Enumerable.Repeat(true, 20)))
+        {
+            game.HiddenFrames.Enqueue(isHidden);
+        }
+
+        await Run(game, new GameAction { Kind = "look_at", X = 800, Y = 700 });
+
+        Assert.InRange(game.Pitch - CameraActions.ToAngles(800, 700).Pitch, -1.5, 1.5);
+    }
+
+    /// <summary>
+    /// 目标下面紧挨着近处的窗台，镜头转动时窗台在画面上只移动约三分之一。
+    /// 已经知道目标会动多少时，不能认成窗台，否则会以为转少了而转过头
+    /// </summary>
+    [Fact]
+    public void Tracker_ShouldNotFollowNearbyLedge()
+    {
+        using var scenery = CreateScenery(1, 500);
+        using var ledge = CreateScenery(2);
+        using var mask = new Mat(TargetTracker.FrameSize, MatType.CV_8UC1, Scalar.Black);
+        Cv2.Rectangle(mask, new Rect(0, 360, 960, 180), Scalar.White, -1);
+        var game = new FakeActionGame { Scenery = scenery, Ledge = (ledge, mask) };
+        var (turn, pitch) = CameraActions.ToAngles(640, 660);
+        using var before = game.ReadGrayFrame();
+        using var tracker = new TargetTracker(before, turn, pitch);
+        game.MoveCamera(0, (int)(7 * game.ActualPitchCountsPerDegree));
+        game.Yaw = 9;
+        using var after = game.ReadGrayFrame();
+
+        bool IsTarget((double Turn, double Pitch) x) => Math.Abs(x.Turn - (turn - 9)) < 1.5 && Math.Abs(x.Pitch - (pitch + 7)) < 1.5;
+        var free = tracker.Locate(after, turn - 9, pitch + 7);
+        Assert.False(free is { } place && IsTarget(place));
+        Assert.True(tracker.Locate(after, turn - 9, pitch + 7, IsTarget) is { } found && IsTarget(found));
+    }
+
     [Fact]
     public async Task LookAround_ShouldReturnToStart()
     {
@@ -140,22 +188,38 @@ public sealed class CameraActionsTests
         Assert.InRange(Math.Abs(CameraActions.Normalize(game.Yaw - 30)), 0, 6);
     }
 
-    [Fact]
-    public async Task AimShot_ShouldCenterAgainAfterEnteringAimMode()
+    /// <summary>蓄满的特效会盖住画面一会儿，要等它散开再校正；一直看不见就要提醒</summary>
+    [Theory]
+    [InlineData(0, 0, 0, true)]
+    [InlineData(1, 3, 2, true)] // 挪的时候才盖上来，小地图朝向又在漂，推算会偏
+    [InlineData(2, 3, 3, true)]
+    [InlineData(2, 1000, 0, null)] // 挪完再没看清，不能说已对准
+    [InlineData(0, 1000, 0, null)]
+    public async Task AimShot_ShouldCenterAgainAfterEnteringAimMode(int visible, int hidden, double yawNoise, bool? centered)
     {
         using var scenery = CreateScenery();
-        var game = new FakeActionGame { Scenery = scenery };
+        var game = new FakeActionGame { Scenery = scenery, YawNoise = yawNoise };
         game.KeyPressed = key =>
         {
             if (key == User32.VK.VK_R && game.Pressed.Count == 1)
             {
                 game.MoveCamera(-16, 80);
+                foreach (var isHidden in Enumerable.Repeat(false, visible).Concat(Enumerable.Repeat(true, hidden)))
+                {
+                    game.HiddenFrames.Enqueue(isHidden);
+                }
             }
         };
         var (turn, pitch) = CameraActions.ToAngles(600, 380);
         var outcome = await Run(game, new GameAction { Kind = "aim_shot", X = 600, Y = 380, Seconds = 0.2 });
 
-        Assert.Equal(true, outcome.Details["centered"]);
+        Assert.Equal(centered, outcome.Details["centered"]);
+        Assert.Equal(centered is null, outcome.Details.TryGetValue("warnings", out var warnings) && ((IEnumerable<string>)warnings!).Any(x => x.Contains("准星")));
+        if (centered is null)
+        {
+            return;
+        }
+
         Assert.InRange(game.Yaw - turn, -1, 1);
         Assert.InRange(game.Pitch - pitch, -1, 1);
     }
@@ -170,11 +234,11 @@ public sealed class CameraActionsTests
     }
 
     /// <summary>随机色块组成的画面，处处都有可辨认的纹理</summary>
-    private static Mat CreateScenery(int seed = 1)
+    private static Mat CreateScenery(int seed = 1, int count = 1500)
     {
         var random = new Random(seed);
         var image = new Mat(TargetTracker.FrameSize, MatType.CV_8UC1, Scalar.Gray);
-        for (var i = 0; i < 1500; i++)
+        for (var i = 0; i < count; i++)
         {
             var rect = new Rect(random.Next(960), random.Next(540), random.Next(10, 50), random.Next(10, 50));
             Cv2.Rectangle(image, rect, new Scalar(random.Next(256)), -1);

@@ -22,6 +22,12 @@ public partial class GenshinStartConfig : ObservableObject
     private bool _autoEnterGameEnabled = true;
 
     /// <summary>
+    ///     加强自动开门：登录页的按钮看得更勤，点之前先把鼠标移过去。关掉就和官方一样
+    /// </summary>
+    [ObservableProperty]
+    private bool _enhancedEnterGameEnabled = true;
+
+    /// <summary>
     ///     原神启动参数
     /// </summary>
     [ObservableProperty]

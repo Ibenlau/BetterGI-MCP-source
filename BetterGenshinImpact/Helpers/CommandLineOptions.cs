@@ -13,6 +13,7 @@ public class CommandLineOptions
     public const string InstanceArgument = "--instance";
     public const string InstanceNameArgument = "--instance-name";
     public const string RestartFromProcessIdArgument = "--restart-from-pid";
+    public const string StartedByMcpArgument = "--started-by-mcp";
 
     private static CommandLineOptions? _instance;
 
@@ -46,6 +47,11 @@ public class CommandLineOptions
     public bool IsLabMode { get; }
 
     /// <summary>
+    /// 自动重启后接着跑的配置组，原来是不是由 MCP 启动的。
+    /// </summary>
+    public bool IsStartedByMcp { get; }
+
+    /// <summary>
     /// startOneDragon 时可选的配置名称（第 3 个参数）
     /// </summary>
     public string? OneDragonConfigName { get; }
@@ -76,7 +82,8 @@ public class CommandLineOptions
         bool hasExplicitInstanceType = false,
         int? restartFromProcessId = null,
         string? instanceName = null,
-        bool isLabMode = false)
+        bool isLabMode = false,
+        bool isStartedByMcp = false)
     {
         Action = action;
         OneDragonConfigName = oneDragonConfigName;
@@ -86,6 +93,7 @@ public class CommandLineOptions
         RestartFromProcessId = restartFromProcessId;
         InstanceName = instanceName;
         IsLabMode = isLabMode;
+        IsStartedByMcp = isStartedByMcp;
     }
 
     internal static CommandLineOptions Parse(string[] args)
@@ -96,6 +104,7 @@ public class CommandLineOptions
         int? restartFromProcessId = null;
         string? instanceName = null;
         var isLabMode = false;
+        var isStartedByMcp = false;
         var commandArgs = new List<string>();
 
         for (var index = 0; index < launchArgs.Length; index++)
@@ -143,6 +152,12 @@ public class CommandLineOptions
             if (argument.Equals(LabMode.Argument, StringComparison.OrdinalIgnoreCase))
             {
                 isLabMode = true;
+                continue;
+            }
+
+            if (argument.Equals(StartedByMcpArgument, StringComparison.OrdinalIgnoreCase))
+            {
+                isStartedByMcp = true;
                 continue;
             }
 
@@ -198,7 +213,8 @@ public class CommandLineOptions
                 hasExplicitInstanceType,
                 restartFromProcessId,
                 instanceName,
-                isLabMode);
+                isLabMode,
+                isStartedByMcp);
         }
     }
 

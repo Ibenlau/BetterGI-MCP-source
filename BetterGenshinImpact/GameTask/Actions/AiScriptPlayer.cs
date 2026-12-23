@@ -5,7 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.Observation;
-using Vanara.PInvoke;
+using BetterGenshinImpact.GameTask.Recording;
 
 namespace BetterGenshinImpact.GameTask.Actions;
 
@@ -25,6 +25,16 @@ internal sealed class AiScriptPlayer
 
     /// <summary>点识别图之前，最多等它出现多久</summary>
     private static readonly TimeSpan ImageWait = TimeSpan.FromSeconds(3);
+
+    /// <summary>找交互提示时怎么挪：前、后、右、前、左，每次一两米</summary>
+    private static readonly (string Direction, double Seconds)[] SearchMoves = [("forward", 0.3), ("back", 0.6), ("right", 0.3), ("forward", 0.6), ("left", 0.6)];
+
+    private static readonly (string Direction, double Seconds)[] ForwardMoves = [("forward", 0.4), ("forward", 0.4), ("forward", 0.4), ("forward", 0.4)];
+
+    /// <summary>先等这么久，还没等到再去附近找</summary>
+    private static readonly TimeSpan NearbyPatience = TimeSpan.FromSeconds(3);
+
+    private static readonly TimeSpan SearchWait = TimeSpan.FromMilliseconds(600);
 
     /// <summary>没有指定时，识别图要多像才算找到。与 BetterGI 自己的识别相同</summary>
     private const double DefaultThreshold = 0.8;
@@ -52,7 +62,6 @@ internal sealed class AiScriptPlayer
     private readonly AiScriptProgress _progress;
     private readonly AiScriptAssets _assets;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
-    private readonly HashSet<User32.VK> _background = [];
 
     /// <summary>从中间开始时，跳过的步骤在计划里占多少时间</summary>
     private TimeSpan _skipped;
@@ -134,23 +143,23 @@ internal sealed class AiScriptPlayer
         var result = outcome.Details;
         result["step"] = id;
         result["kind"] = step.Kind;
-        if (step.At is { } at)
-        {
-            var wait = TimeSpan.FromSeconds(at) - _skipped - _clock.Elapsed;
-            if (wait > TimeSpan.Zero)
-            {
-                await _guard.DelayAsync(wait).ConfigureAwait(false);
-            }
-            else if (-wait > LateTolerance)
-            {
-                outcome.Warn($"计划第 {at} 秒开始，晚了 {-wait.TotalSeconds:0.00} 秒，前面的步骤太慢。");
-            }
-        }
-
-        result["t"] = AiScriptProgress.Round(_clock.Elapsed);
         _progress.Current = id;
         try
         {
+            if (step.At is { } at)
+            {
+                var wait = TimeSpan.FromSeconds(at) - _skipped - _clock.Elapsed;
+                if (wait > TimeSpan.Zero)
+                {
+                    await _guard.DelayAsync(wait).ConfigureAwait(false);
+                }
+                else if (-wait > LateTolerance)
+                {
+                    outcome.Warn($"计划第 {at} 秒开始，晚了 {-wait.TotalSeconds:0.00} 秒，前面的步骤太慢。");
+                }
+            }
+
+            result["t"] = AiScriptProgress.Round(_clock.Elapsed);
             if (step.Kind == GameActionKinds.Repeat)
             {
                 return await RepeatAsync(step, id, outcome).ConfigureAwait(false);
@@ -176,20 +185,28 @@ internal sealed class AiScriptPlayer
         catch (OperationCanceledException) when (_guard.StopReason is { } reason)
         {
             outcome.StopReason = reason;
-            Record(outcome);
+            StopAt(outcome, step, id);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            // 例如一直截不到图。整个脚本到此为止，和其他停法一样留下是哪一步、为什么
+            outcome.Fail(exception.Message);
+            outcome.StopReason = _guard.StopReason ?? ActionStopReasons.Failed;
+            StopAt(outcome, step, id);
             throw;
         }
 
-        Record(outcome);
         switch (outcome.StopReason)
         {
             case null:
             // 走到交互提示处停下，后面按时刻安排的步骤照常做
             case ActionStopReasons.InteractPrompt:
             case ActionStopReasons.WaitTimeout when step.OnTimeout == "continue":
+                Record(outcome);
                 return true;
             default:
-                _progress.StopReason = outcome.StopReason;
+                StopAt(outcome, step, id);
                 return false;
         }
     }
@@ -199,26 +216,29 @@ internal sealed class AiScriptPlayer
         switch (step.Kind)
         {
             case GameActionKinds.Hold:
-                Hold(step);
+                await HoldAsync(step).ConfigureAwait(false);
                 break;
 
             case GameActionKinds.Release:
-                if (step.Key is { } name)
-                {
-                    var key = _game.RequireKey(HoldKeys[name]);
-                    _guard.Release(key);
-                    _background.Remove(key);
-                }
-                else
-                {
-                    ReleaseBackground();
-                }
-
+                _guard.ReleaseBackground(step.Key is { } name ? _game.RequireKey(HoldKeys[name]) : null);
                 break;
 
             case GameActionKinds.WaitFor:
                 var waited = Stopwatch.StartNew();
-                var isMet = IsMet(step.Until!) || await _game.WaitUntilAsync(() => IsMet(step.Until!), step.SecondsOr(10), _guard).ConfigureAwait(false);
+                var limit = step.SecondsOr(10);
+                var patience = step.Nearby && limit > NearbyPatience ? NearbyPatience : limit;
+                var isMet = IsMet(step.Until!) || await _game.WaitUntilAsync(() => IsMet(step.Until!), patience, _guard).ConfigureAwait(false);
+                if (!isMet && step.Nearby)
+                {
+                    isMet = await SearchNearbyAsync(step.Until!).ConfigureAwait(false);
+                    outcome.Details["searched"] = isMet ? "found" : "not_found";
+                    // 已经离开大世界的，多半在放过场，接着等
+                    if (!isMet && limit > waited.Elapsed)
+                    {
+                        isMet = await _game.WaitUntilAsync(() => IsMet(step.Until!), limit - waited.Elapsed, _guard).ConfigureAwait(false);
+                    }
+                }
+
                 outcome.Details["waited"] = AiScriptProgress.Round(waited.Elapsed);
                 if (!isMet)
                 {
@@ -249,7 +269,8 @@ internal sealed class AiScriptPlayer
 
             case GameActionKinds.Path or GameActionKinds.Teleport or GameActionKinds.Fight:
                 // BetterGI 自己的流程要从没有按键的状态开始
-                ReleaseBackground();
+                _guard.ReleaseBackground();
+                RecordedFighters.Current = _assets.Fighters;
                 if (step.File is { } file)
                 {
                     outcome.Details["file"] = file;
@@ -259,12 +280,63 @@ internal sealed class AiScriptPlayer
                 await _perform(step, _game.ReadState(), _guard, outcome).ConfigureAwait(false);
                 break;
 
+            case GameActionKinds.Climb or GameActionKinds.FollowGuide:
+                // 这两种自己决定什么时候走、什么时候停，后台还按着方向键就停不下来
+                _guard.ReleaseBackground();
+                goto default;
+
             default:
                 await _perform(step, _game.ReadState(), _guard, outcome).ConfigureAwait(false);
                 // 普通动作附带的图不留，要看画面用 snap
                 outcome.Images.Clear();
                 break;
         }
+    }
+
+    /// <summary>
+    /// 路线走到目标 2 以内就算到，可能刚好停在交互范围或剧情触发区外。找提示时在原地前后左右各挪一小步；
+    /// 等剧情时顺着来的方向往前走，路上出现提示就按一下
+    /// </summary>
+    private async Task<bool> SearchNearbyAsync(AiScriptCondition until)
+    {
+        // 在原地找，后台还按着方向键会走远
+        _guard.ReleaseBackground();
+        // 按过交互键没反应、提示还在，多半是旁边有怪，战斗中进不了对话：先打完再按一次
+        if (until is { Scene: FrameScenes.Dialog, Prompt: null } && _game.ReadState() is { Scene: FrameScenes.World, InteractPrompt: not null })
+        {
+            await PerformAsync(new GameAction { Kind = GameActionKinds.Fight, Seconds = 30 }, string.Empty, new GameActionOutcome()).ConfigureAwait(false);
+            if (_game.ReadState() is { Scene: FrameScenes.World, InteractPrompt: not null } cleared)
+            {
+                await _perform(new GameAction { Kind = GameActionKinds.Interact }, cleared, _guard, new GameActionOutcome()).ConfigureAwait(false);
+                if (await _game.WaitUntilAsync(() => IsMet(until), NearbyPatience, _guard).ConfigureAwait(false))
+                {
+                    return true;
+                }
+            }
+        }
+
+        foreach (var (direction, seconds) in until.Prompt is null ? ForwardMoves : SearchMoves)
+        {
+            var state = _game.ReadState();
+            if (state.Scene != FrameScenes.World)
+            {
+                return false;
+            }
+
+            var move = new GameAction { Kind = GameActionKinds.Move, Direction = direction, Seconds = seconds };
+            await _perform(move, state, _guard, new GameActionOutcome()).ConfigureAwait(false);
+            if (await _game.WaitUntilAsync(() => IsMet(until), SearchWait, _guard).ConfigureAwait(false))
+            {
+                return true;
+            }
+
+            if (until.Prompt is null && _game.ReadState() is { Scene: FrameScenes.World, InteractPrompt: not null } near)
+            {
+                await _perform(new GameAction { Kind = GameActionKinds.Interact }, near, _guard, new GameActionOutcome()).ConfigureAwait(false);
+            }
+        }
+
+        return false;
     }
 
     /// <summary>找到识别图再点它的正中。点击本身和给坐标时完全一样，照样检查</summary>
@@ -285,28 +357,17 @@ internal sealed class AiScriptPlayer
         await _perform(step with { X = x, Y = y }, _game.ReadState(), _guard, outcome).ConfigureAwait(false);
     }
 
-    private void ReleaseBackground()
-    {
-        foreach (var key in _background)
-        {
-            _guard.Release(key);
-        }
-
-        _background.Clear();
-    }
-
-    private void Hold(GameAction step)
+    private async Task HoldAsync(GameAction step)
     {
         var action = HoldKeys[step.Key!];
         var key = _game.RequireKey(action);
         // 空格在界面里可能确认按钮，与直接跳跃时一样检查
-        if (action == GIActions.Jump && !_game.ReadState().Scene.IsPlaying())
+        if (action == GIActions.Jump && !ClickSafety.IsPlaying(_game, _game.ReadState()))
         {
-            ClickSafety.EnsureKeyAllowed(_game);
+            await ClickSafety.EnsureKeyAllowedAsync(_game, _guard).ConfigureAwait(false);
         }
 
-        _guard.HoldFor(key, step.SecondsOr(1));
-        _background.Add(key);
+        _guard.HoldInBackground(key, step.SecondsOr(1));
     }
 
     private async Task<bool> RepeatAsync(GameAction step, string id, GameActionOutcome outcome)
@@ -373,7 +434,16 @@ internal sealed class AiScriptPlayer
 
     private static FrameArea ToArea(int[]? region) => region is { } r ? new FrameArea(r[0], r[1], r[2], r[3]) : FrameArea.Full;
 
-    private void Record(GameActionOutcome outcome)
+    /// <summary>脚本停在这一步。所有没做完的停法都经过这里，除了记下结果，也留给提醒用户的弹窗</summary>
+    private void StopAt(GameActionOutcome outcome, GameAction step, string id)
+    {
+        Record(outcome, true);
+        var details = outcome.Details;
+        _progress.StopAt(new AiScriptStop(id, step.Kind, outcome.StopReason!, details.GetValueOrDefault("code") as string,
+            details.GetValueOrDefault("problem") as string, details.GetValueOrDefault(TalkActions.OptionsKey) as IReadOnlyList<string>));
+    }
+
+    private void Record(GameActionOutcome outcome, bool isStop = false)
     {
         outcome.ShowWarnings();
         outcome.Details["completed"] = outcome.StopReason is null or ActionStopReasons.Handoff;
@@ -382,6 +452,6 @@ internal sealed class AiScriptPlayer
             outcome.Details["stopReason"] = reason;
         }
 
-        _progress.AddStep(outcome.Details);
+        _progress.AddStep(outcome.Details, isStop);
     }
 }

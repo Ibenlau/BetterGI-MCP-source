@@ -7,6 +7,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.Recording;
 using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.GameTask.AutoPathing.Handler;
@@ -39,6 +40,9 @@ internal class AutoFightHandler : IActionHandler
         {
             taskParams = new AutoFightParam(GetFightStrategy(), TaskContext.Instance().Config.AutoFightConfig);
         }
+
+        // 只有回放自动录制的脚本时才会换
+        await RecordedFighters.ApplyAsync(taskParams, ct);
 
         //根据怪物标签，调整拾取配置
         if (waypointForTrack!=null && waypointForTrack.EnableMonsterLootSplit)

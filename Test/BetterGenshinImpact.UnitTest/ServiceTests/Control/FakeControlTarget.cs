@@ -52,15 +52,15 @@ internal sealed class FakeControlTarget : IControlTarget
         return Task.FromResult(new ControlPauseResult(false, ["界面没关"]));
     }
 
-    public Task StartGroupAsync(string name, CancellationToken cancellationToken)
+    public Task<ControlRun> StartGroupAsync(string name, CancellationToken cancellationToken)
     {
         if (StartFailure is not null)
         {
-            return Task.FromException(StartFailure);
+            return Task.FromException<ControlRun>(StartFailure);
         }
 
         StartedGroups.Add(name);
-        return Task.CompletedTask;
+        return Task.FromResult(new ControlRun { Id = 1, Kind = ControlScriptRunner.GroupKind, Group = name, Running = true });
     }
 
     public ControlProjectRunRequest? RunRequest { get; private set; }
@@ -89,6 +89,28 @@ internal sealed class FakeControlTarget : IControlTarget
     }
 
     public ControlFrame GetAiScriptSnap(int index) => Frame ?? throw new ControlException("snap_not_found", "没有这张截图。");
+
+    public List<string> Records { get; } = [];
+
+    public Task<ControlRecording> StartRecordingAsync(string? name, CancellationToken cancellationToken)
+    {
+        Records.Add($"start {name}");
+        return Task.FromResult(new ControlRecording { Enabled = true, Active = true });
+    }
+
+    public ControlRecording MarkRecording(string? message)
+    {
+        Records.Add($"mark {message}");
+        return new ControlRecording { Enabled = true, Active = true };
+    }
+
+    public Task<ControlRecordStopped> StopRecordingAsync() => Task.FromException<ControlRecordStopped>(new ControlException("not_recording", "现在没有在录。"));
+
+    public ControlRecordStopped RebuildRecording(string? session)
+    {
+        Records.Add($"rebuild {session}");
+        return new ControlRecordStopped(session ?? "最近", 0, null);
+    }
 
     public ControlSubscription SubscribeRoutes() => new() { Id = 1, Running = true };
 

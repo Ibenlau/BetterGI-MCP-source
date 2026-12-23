@@ -25,6 +25,15 @@ internal static partial class ControlInput
     /// <summary>指令全部展开后，整个脚本最多几步</summary>
     private const int MaxTotalSteps = 500;
 
+    /// <summary>调用指令时，一个参数最多几个字</summary>
+    private const int MaxArgLength = 1_000;
+
+    /// <summary>指令里的一段文字，换好参数后最多几个字</summary>
+    private const int MaxExpandedText = 10_000;
+
+    /// <summary>指令全部展开后，整个脚本的内容最多多少：每一项算 1，文字再加上字数</summary>
+    private const int MaxTotalContent = 500_000;
+
     /// <summary>一次最多裁几张识别图</summary>
     private const int MaxCrops = 10;
 
@@ -101,6 +110,7 @@ internal static partial class ControlInput
         var unknown = args.Properties().Select(x => x.Name).Except(names).ToList();
         Require(unknown.Count == 0, $"第 {id} 步：指令“{name}”没有 {string.Join("、", unknown)} 这个参数。");
 
+        CheckExpandedSize(command.Steps ?? [], args, id, name, check);
         var steps = (JArray)(command.Steps ?? []).DeepClone();
         foreach (var text in steps.Descendants().OfType<JValue>().Where(x => x.Type == JTokenType.String).ToList())
         {
@@ -124,6 +134,37 @@ internal static partial class ControlInput
         var expanded = CheckScriptSteps(actions, $"{id}.", StepPlace.Command, inRepeat, check);
         check.Calling.Pop();
         return step with { Command = name, Expanded = expanded };
+    }
+
+    /// <summary>
+    /// 换参数之前先算好会有多大。包可能是别人给的，几万个 {p} 换上长参数能把内存撑满，所以不能先换再查
+    /// </summary>
+    private static void CheckExpandedSize(JArray steps, JObject args, string id, string name, ScriptCheck check)
+    {
+        var lengths = args.Properties().ToDictionary(x => x.Name, x => x.Value.ToString().Length);
+        foreach (var (arg, length) in lengths)
+        {
+            Require(length <= MaxArgLength, $"第 {id} 步：指令“{name}”的参数 {arg} 有 {length} 字，最多 {MaxArgLength} 字。");
+        }
+
+        foreach (var token in steps.Descendants())
+        {
+            check.TotalContent++;
+            if (token is JValue { Type: JTokenType.String, Value: string text })
+            {
+                // 原文也限制长度，要找的参数个数才有上限
+                long length = text.Length;
+                for (var use = length <= MaxExpandedText ? ParamUse().Match(text) : Match.Empty; use.Success; use = use.NextMatch())
+                {
+                    length += lengths.TryGetValue(use.Groups[1].Value, out var value) ? value - use.Length : 0;
+                }
+
+                Require(length <= MaxExpandedText, $"第 {id} 步：指令“{name}”里有一段文字换好参数后有 {length} 字，最多 {MaxExpandedText} 字。");
+                check.TotalContent += length;
+            }
+
+            Require(check.TotalContent <= MaxTotalContent, $"第 {id} 步：把指令都展开后内容太多，整个脚本最多 {MaxTotalContent} 字。");
+        }
     }
 
     [GeneratedRegex(@"\{(\w+)\}")]
@@ -154,5 +195,8 @@ internal static partial class ControlInput
 
         /// <summary>连同展开的指令，一共几步</summary>
         internal int Total { get; set; }
+
+        /// <summary>展开的指令一共多少内容</summary>
+        internal long TotalContent { get; set; }
     }
 }

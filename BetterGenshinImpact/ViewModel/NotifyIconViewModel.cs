@@ -14,6 +14,7 @@ using System.Windows;
 using System.Windows.Interop;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service.ChildSession;
+using BetterGenshinImpact.Service.Control;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.View.Windows;
 using Vanara.PInvoke;
@@ -61,6 +62,11 @@ public partial class NotifyIconViewModel : ObservableObject
             ThemedMessageBox.Warning(
                 "桌面分身仍在运行，请先关闭桌面分身，再退出 BetterGI。",
                 "桌面分身未关闭");
+            return;
+        }
+
+        if (!RecordingService.Instance.ConfirmExit())
+        {
             return;
         }
 

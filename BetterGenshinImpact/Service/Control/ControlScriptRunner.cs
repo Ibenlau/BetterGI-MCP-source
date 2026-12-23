@@ -10,9 +10,11 @@ using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.Core.Script.Project;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Job;
 using BetterGenshinImpact.GameTask.LogParse;
+using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Logging;
@@ -20,12 +22,25 @@ using Microsoft.Extensions.Logging;
 namespace BetterGenshinImpact.Service.Control;
 
 /// <summary>
-/// 临时运行已安装的路线、脚本，或数背包。与用户在界面上点“运行”走同一套流程，不创建配置组。
-/// 启动后立即返回，结果留在 <see cref="Current"/>，到下一次运行为止
+/// AI 启动的运行：临时跑已安装的路线、脚本，数背包，或跑一个配置组。与用户在界面上点“运行”走同一套流程。
+/// 启动后立即返回，结果留在 <see cref="Current"/>，到下一次运行为止。急停、状态、结果和自动重启都以这一份为准
 /// </summary>
-internal sealed class ControlScriptRunner(ActionPermission permission, ILogger logger)
+/// <param name="permission">用户是否允许操控</param>
+/// <param name="logger">日志</param>
+/// <param name="readRecords">读最近几天的执行记录</param>
+/// <param name="history">哪个账号跑完过哪条路线</param>
+internal sealed class ControlScriptRunner(ActionPermission permission, ILogger logger, Func<int, List<DailyExecutionRecord>> readRecords, RouteHistory history)
 {
-    private static readonly TimeSpan WatchInterval = TimeSpan.FromMilliseconds(200);
+    /// <summary>运行结果里路线的类别</summary>
+    internal const string RouteKind = "pathing";
+
+    /// <summary>运行结果里配置组的类别</summary>
+    internal const string GroupKind = "group";
+
+    /// <summary>配置组的结果最多逐项列这么多，再多就只列没成功的。状态每次都带着它，不能太长</summary>
+    internal const int MaxGroupResults = 100;
+
+    private readonly ControlStopGuard _stopGuard = new(permission, CancelRunning, logger);
 
     private long _lastId;
     private volatile ControlRun? _current;
@@ -40,6 +55,15 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
 
     /// <summary>是否正在运行。等待游戏进入主界面时还没有占用任务锁，也算在内</summary>
     internal bool IsRunning => _current is { Running: true };
+
+    /// <summary>控制口和 BetterGI 重启后接着跑时共用</summary>
+    internal static ControlScriptRunner Instance => Shared.Value;
+
+    /// <summary>AI 启动的任务正在停下</summary>
+    internal bool IsStopping => IsRunning && (!permission.IsAllowed || CancellationContext.Instance.IsCancellationRequested);
+
+    /// <summary>BetterGI 要自动重启接着跑时，多带的启动参数：是 AI 启动的，重启后也要能急停、给出结果</summary>
+    internal string[] RestartArguments => _current is { Running: true, Kind: GroupKind } ? [CommandLineOptions.StartedByMcpArgument] : [];
 
     /// <summary>
     /// 依次运行几条路线。需要在 UI 线程调用
@@ -61,7 +85,7 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
             projects.ForEach(x => x.GroupInfo = group);
         }
 
-        return RunProjects(service, "pathing", projects, routes);
+        return RunProjects(service, RouteKind, projects, routes);
     }
 
     /// <summary>
@@ -90,12 +114,60 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
     internal ControlRun CountItems(IReadOnlyList<string> names)
     {
         var task = new InventoryCountTask(names);
-        return Start("inventory", new TaskRunner().RunSoloTaskAsync(task), run => run with
+        return Start(new ControlRun { Kind = "inventory" }, new TaskRunner().RunSoloTaskAsync(task), run =>
         {
-            Items = task.Items,
-            Account = task.Account,
-            Problem = task.Items is null && !run.Cancelled ? task.Problem ?? "没有执行，原因见 BetterGI 日志" : null
+            if (task.Items is not null)
+            {
+                history.SetAccount(task.Account);
+            }
+
+            return run with
+            {
+                Items = task.Items,
+                Account = task.Account,
+                Problem = task.Items is null && !run.Cancelled ? task.Problem ?? "没有执行，原因见 BetterGI 日志" : null
+            };
         });
+    }
+
+    /// <summary>
+    /// 跑一个配置组。它由调度器运行，这里看着它：期间能急停，结束后留下每一项的结果
+    /// </summary>
+    /// <param name="name">配置组名称</param>
+    /// <param name="projects">组里启用的项目</param>
+    /// <param name="startedAt">从什么时候开始跑的，更早的执行记录不算</param>
+    /// <param name="work">调度器正在运行的任务</param>
+    internal ControlRun RunGroup(string name, IReadOnlyList<ScriptGroupProject> projects, DateTime startedAt, Task work)
+    {
+        var names = projects.Select(x => x.Type == "Pathing" ? Path.Combine(x.FolderName, x.Name) : x.Name).ToList();
+        return Start(new ControlRun { Kind = GroupKind, Group = name }, work, run => WithGroupResults(run, ToResults(names, FindRecords(projects, startedAt))));
+    }
+
+    /// <summary>
+    /// 自动重启之前由 AI 启动的配置组，重启后接着跑时调用。需要在 UI 线程上、调度器刚接着跑之后调用
+    /// </summary>
+    /// <param name="groups">所有配置组</param>
+    /// <param name="work">调度器正在运行的任务</param>
+    internal void ContinueGroup(IEnumerable<ScriptGroup> groups, Task work)
+    {
+        // 没找到能接着跑的项目时，调度器不会写进度
+        if (RunnerContext.Instance.taskProgress is { CurrentScriptGroupName: { } name } progress && groups.FirstOrDefault(x => x.Name == name) is { } group)
+        {
+            RunGroup(name, group.Projects.Where(x => x.Status == "Enabled").ToList(), progress.StartTime, work);
+        }
+    }
+
+    internal static ControlRun WithGroupResults(ControlRun run, IReadOnlyList<ControlRunResult> results)
+    {
+        var failed = results.Where(x => x.Status != "succeeded").ToList();
+        return run with
+        {
+            Problem = run.Problem ?? (!run.Cancelled && failed.Count == results.Count && failed.All(x => x.Status == "not_run")
+                ? "一项都没有跑，可能都按配置组的规则跳过了，原因见 BetterGI 日志"
+                : null),
+            Counts = new ControlRunCounts(results.Count, results.Count - failed.Count, failed.Count(x => x.Status == "failed"), failed.Count(x => x.Status == "not_run")),
+            Results = results.Count <= MaxGroupResults ? results : failed.Take(MaxGroupResults).ToList()
+        };
     }
 
     /// <summary>运行结果里 AI 脚本的类别</summary>
@@ -111,13 +183,12 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
     {
         var progress = new AiScriptProgress();
         _aiProgress = progress;
-        return Start(AiScriptKind, Task.Run(() => work(progress)), run => WithProgress(run, progress) with
+        return Start(new ControlRun { Kind = AiScriptKind, Notes = notes.Count > 0 ? notes : null }, Task.Run(() => work(progress)), run => WithProgress(run, progress) with
         {
             Results = [new ControlRunResult(name, progress.Completed ? "succeeded" : progress.StopReason == ActionStopReasons.Handoff ? "handoff" : "failed")],
             // 任务的手动取消标记可能是以前留下的，以脚本自己的停止原因为准
-            Cancelled = progress.StopReason is ActionStopReasons.Released or ActionStopReasons.UserStop,
-            Notes = notes.Count > 0 ? notes : null
-        }) with { Notes = notes.Count > 0 ? notes : null };
+            Cancelled = progress.StopReason is ActionStopReasons.Released or ActionStopReasons.UserStop
+        });
     }
 
     /// <summary>最近一次 AI 脚本运行时截下的图，没有时为 null</summary>
@@ -138,80 +209,118 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
         };
     }
 
-    private ControlRun RunProjects(IScriptService service, string kind, IReadOnlyList<ScriptGroupProject> projects, IReadOnlyList<string> names)
+    /// <summary>由调度器依次运行几个项目，结束后留下每一项的结果</summary>
+    /// <param name="names">每一项在请求里的写法</param>
+    internal ControlRun RunProjects(IScriptService service, string kind, IReadOnlyList<ScriptGroupProject> projects, IReadOnlyList<string> names)
     {
         var startedAt = DateTime.Now;
-        return Start(kind, service.RunMulti(projects, "MCP"), run =>
+        return Start(new ControlRun { Kind = kind }, service.RunMulti(projects, "MCP"), run =>
         {
-            var results = GetResults(projects, names, startedAt);
+            var records = FindRecords(projects, startedAt);
+            var results = ToResults(names, records);
+            var note = kind == RouteKind
+                ? history.Add(records.Zip(names).Where(x => IsDone(x.First)).Select(x => (x.Second, x.First!.EndTime)).ToList())
+                : null;
             return run with
             {
                 Results = results,
+                Notes = note is null ? run.Notes : [note],
                 Problem = run.Problem ?? (!run.Cancelled && results.All(x => x.Status == "not_run") ? "没有执行，原因见 BetterGI 日志" : null)
             };
         });
     }
 
-    /// <summary>从执行记录读取每一项的结果。没有记录表示没有轮到它</summary>
-    private static List<ControlRunResult> GetResults(IReadOnlyList<ScriptGroupProject> projects, IReadOnlyList<string> names, DateTime startedAt)
+    /// <summary>每一项最近一次的执行记录。没有记录表示没有轮到它</summary>
+    private List<ExecutionRecord?> FindRecords(IReadOnlyList<ScriptGroupProject> projects, DateTime startedAt)
     {
-        var records = ExecutionRecordStorage.GetRecentExecutionRecords(2)
+        // 新的在前
+        var records = readRecords(Math.Max(1, (DateTime.Today - startedAt.Date).Days + 1))
             .SelectMany(x => x.ExecutionRecords).Where(x => x.StartTime >= startedAt).ToList();
-        return projects.Select((project, i) =>
-        {
-            var record = records.FindLast(x => x.Type == project.Type && x.FolderName == project.FolderName && x.ProjectName == project.Name);
-            return new ControlRunResult(names[i], record is null ? "not_run" : record.IsSuccessful ? "succeeded" : "failed");
-        }).ToList();
+        return projects.Select(project =>
+            records.Find(x => x.Type == project.Type && x.FolderName == project.FolderName && x.ProjectName == project.Name)).ToList();
     }
 
-    private ControlRun Start(string kind, Task work, Func<ControlRun, ControlRun> complete)
+    private static List<ControlRunResult> ToResults(IReadOnlyList<string> names, IReadOnlyList<ExecutionRecord?> records) =>
+        names.Zip(records, (name, record) => new ControlRunResult(name, record is null ? "not_run" : IsDone(record) ? "succeeded" : "failed")).ToList();
+
+    /// <summary>真的做完了。官方把放弃了的路线也算成功，那样的不算</summary>
+    private static bool IsDone(ExecutionRecord? record) => record is { IsSuccessful: true, IsRouteGivenUp: false };
+
+    /// <summary>登记一次运行并看着它，直到结束</summary>
+    /// <param name="template">类别等启动时就知道的内容</param>
+    /// <param name="work">已经启动的任务</param>
+    /// <param name="complete">结束后补上结果</param>
+    private ControlRun Start(ControlRun template, Task work, Func<ControlRun, ControlRun> complete)
     {
-        var run = new ControlRun { Id = ++_lastId, Kind = kind, Running = true };
+        permission.MarkUsed();
+        var run = template with { Id = ++_lastId, Running = true };
         _current = run;
-        _ = Task.Run(async () =>
-        {
-            string? problem = null;
-            try
-            {
-                await WatchAsync(work).ConfigureAwait(false);
-            }
-            catch (Exception exception)
-            {
-                logger.LogError(exception, "控制口：运行脚本失败");
-                problem = exception.Message;
-            }
-
-            var finished = run with { Running = false, Cancelled = CancellationContext.Instance.IsManualStop, Problem = problem };
-            try
-            {
-                finished = complete(finished);
-            }
-            catch (Exception exception) when (exception is IOException or Newtonsoft.Json.JsonException or UnauthorizedAccessException)
-            {
-                logger.LogWarning(exception, "控制口：读取执行记录失败");
-                finished = finished with { Problem = "已经运行完，但读不到执行记录，不知道是否成功" };
-            }
-
-            _current = finished;
-        });
+        _ = Task.Run(() => FinishAsync(run, work, complete));
         return run;
     }
 
-    /// <summary>等待运行结束。期间急停键一直有效，用户急停就取消</summary>
-    private async Task WatchAsync(Task work)
+    /// <summary>等任务结束，补上结果。不管出什么错，最后都要变成已结束，否则之后什么都启动不了</summary>
+    private async Task FinishAsync(ControlRun run, Task work, Func<ControlRun, ControlRun> complete)
     {
-        while (!work.IsCompleted)
+        var finished = run with { Running = false };
+        try
         {
-            permission.MarkUsed();
-            if (!permission.IsAllowed)
-            {
-                CancellationContext.Instance.ManualCancel();
-            }
-
-            await Task.WhenAny(work, Task.Delay(WatchInterval)).ConfigureAwait(false);
+            await _stopGuard.WatchAsync(GetDisplayName(run), work).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "控制口：运行失败");
+            finished = finished with { Problem = exception.Message };
         }
 
-        await work.ConfigureAwait(false);
+        finished = finished with { Cancelled = CancellationContext.Instance.IsManualStop };
+        try
+        {
+            finished = complete(finished);
+        }
+        catch (Exception exception)
+        {
+            logger.LogWarning(exception, "控制口：读取运行结果失败");
+            finished = finished with { Problem = finished.Problem ?? $"已经运行完，但读不到结果，不知道是否成功：{exception.Message}" };
+        }
+
+        _current = finished;
+    }
+
+    private static string GetDisplayName(ControlRun run) => run.Kind switch
+    {
+        GroupKind => $"配置组“{run.Group}”",
+        RouteKind => "路线",
+        "inventory" => "背包数物品",
+        AiScriptKind => " AI 脚本",
+        _ => "脚本"
+    };
+
+    /// <summary>取消正在运行的任务</summary>
+    internal static void CancelRunning()
+    {
+        try
+        {
+            CancellationContext.Instance.ManualCancel();
+        }
+        catch (AggregateException exception)
+        {
+            // 取消时会顺便抬键，锁屏等情况下抬不起来。令牌已经取消了，任务照样会停
+            TaskControl.Logger.LogWarning(exception, "取消任务时没能抬起按键");
+        }
+
+        // 暂停中的任务不检查取消，放开后它才会结束
+        RunnerContext.Instance.IsSuspend = false;
+    }
+
+    /// <summary>单独放一层：用到时才创建，单测里不会碰到 App</summary>
+    private static class Shared
+    {
+        internal static readonly ControlScriptRunner Value = new(
+            ActionPermission.Instance,
+            App.GetLogger<ControlScriptRunner>(),
+            ExecutionRecordStorage.GetRecentExecutionRecords,
+            new RouteHistory(Global.Absolute(@"User\McpRoutes.json")));
     }
 
     /// <summary>

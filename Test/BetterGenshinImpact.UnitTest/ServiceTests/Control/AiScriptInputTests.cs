@@ -7,13 +7,13 @@ namespace BetterGenshinImpact.UnitTest.ServiceTests.Control;
 /// <summary>AI 脚本的入口检查和存取：查过才存，读出来再查一遍</summary>
 public sealed class AiScriptInputTests : IDisposable
 {
-    private readonly string _folder = Path.Combine(Path.GetTempPath(), $"BetterGI.UnitTest.{Guid.NewGuid():N}");
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), $"BetterGI.UnitTest.{Guid.NewGuid():N}", "McpScripts");
 
     public void Dispose()
     {
         if (Directory.Exists(_folder))
         {
-            Directory.Delete(_folder, true);
+            Directory.Delete(Path.GetDirectoryName(_folder)!, true); // 备份在旁边的 McpScriptsBackups，一起删掉
         }
     }
 
@@ -69,6 +69,16 @@ public sealed class AiScriptInputTests : IDisposable
         var exception = Assert.Throws<ControlException>(() => Read(json));
         Assert.Equal("invalid_request", exception.Code);
         Assert.Contains(message, exception.Message);
+    }
+
+    [Fact]
+    public void Save_ShouldNotOfferFollowGuideOutsideLabMode()
+    {
+        var error = Assert.Throws<ControlException>(() => Read("""{"name":"a","steps":[{"kind":"follow_guide"}]}"""));
+
+        Assert.Contains("只能是", error.Message);
+        Assert.DoesNotContain(GameActionKinds.FollowGuide, error.Message);
+        Assert.Equal([GameActionKinds.FollowGuide], GameActionKinds.ScriptStepsFor(true).Except(GameActionKinds.ScriptStepsFor(false)));
     }
 
     [Fact]

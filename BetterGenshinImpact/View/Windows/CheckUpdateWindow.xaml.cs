@@ -12,6 +12,7 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Helpers.Ui;
 using BetterGenshinImpact.Helpers.Win32;
 using BetterGenshinImpact.Model;
+using BetterGenshinImpact.Service.Control;
 using Meziantou.Framework.Win32;
 using Wpf.Ui.Controls;
 using Wpf.Ui.Violeta.Controls;
@@ -222,6 +223,11 @@ public partial class CheckUpdateWindow : FluentWindow
         if (!File.Exists(updaterExePath))
         {
             await ThemedMessageBox.ErrorAsync("更新程序不存在，请选择其他更新方式！");
+            return;
+        }
+
+        if (!RecordingService.Instance.ConfirmExit())
+        {
             return;
         }
 

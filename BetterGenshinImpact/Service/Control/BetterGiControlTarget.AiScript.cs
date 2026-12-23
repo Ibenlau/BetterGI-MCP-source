@@ -11,6 +11,8 @@ using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Observation;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Service.I18n;
+using BetterGenshinImpact.View.Windows;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
@@ -23,6 +25,11 @@ namespace BetterGenshinImpact.Service.Control;
 internal sealed partial class BetterGiControlTarget
 {
     private readonly AiScriptStore _aiScripts = new(Global.Absolute(@"User\McpScripts"));
+
+    /// <summary>都只是排到 UI 线程，马上返回：不能让脚本的结果等弹窗</summary>
+    private readonly ScriptStopNotice _stopNotice = new(logger, I18nService.Instance.Translate,
+        (message, nextStep) => PostToUi(() => AiNoticeWindow.Open(message, nextStep), logger),
+        () => PostToUi(AiNoticeWindow.CloseCurrent, logger));
 
     public async Task<ControlAiScriptSaved> SaveAiScriptAsync(ControlAiScript script, ControlAiScriptParts parts, CancellationToken cancellationToken)
     {
@@ -145,6 +152,8 @@ internal sealed partial class BetterGiControlTarget
             throw new ControlException("unsupported_game", "AI 脚本只支持本机运行的原神窗口，不支持云原神网页版。");
         }
 
+        await BringGameToFrontAsync(runtime, cancellationToken).ConfigureAwait(false);
+
         ControlRun? run = null;
         // 检查和占用任务锁在 UI 线程的同一次调用里完成，与启动配置组互斥
         await InvokeOnUiAsync(() =>
@@ -156,11 +165,13 @@ internal sealed partial class BetterGiControlTarget
             }
 
             _actionOwnsTaskLock = true;
+            PartyRecord.Forget(RunnerContext.Instance);
             try
             {
                 var (game, executor) = GetActions(runtime);
                 EnsureCanAct(game, runtime);
                 _permission.MarkUsed();
+                _stopNotice.Close();
                 _runningExecutor = executor;
                 run = _scriptRunner.RunAiScript(script.Name!, notes, async progress =>
                 {
@@ -172,6 +183,8 @@ internal sealed partial class BetterGiControlTarget
                     {
                         ReleaseActionLock();
                         assets.Dispose();
+                        // 出错结束的也要提醒，所以放在这里
+                        _stopNotice.Report(script.Name!, progress, AiAttendance.Instance.IsAttended);
                     }
                 });
             }
@@ -189,6 +202,7 @@ internal sealed partial class BetterGiControlTarget
     private void ReleaseActionLock()
     {
         _runningExecutor = null;
+        PartyRecord.Forget(RunnerContext.Instance);
         _actionOwnsTaskLock = false;
         TaskControl.TaskSemaphore.Release();
     }

@@ -11,18 +11,6 @@ public class LabModeTests
 {
     private const string UserSid = "S-1-5-21-1000-2000-3000-4000";
 
-    [Theory]
-    [InlineData(false, null, false)]
-    [InlineData(false, "", false)]
-    [InlineData(false, "0", false)]
-    [InlineData(false, "1", true)]
-    [InlineData(true, null, true)]
-    [InlineData(true, "0", true)]
-    public void Resolve_ShouldEnableOnlyWhenRequested(bool hasArgument, string? environmentValue, bool expected)
-    {
-        Assert.Equal(expected, LabMode.Resolve(hasArgument, environmentValue));
-    }
-
     [Fact]
     public void SystemNames_ShouldMatchUpstreamByDefault()
     {

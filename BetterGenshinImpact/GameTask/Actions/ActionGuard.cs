@@ -22,7 +22,7 @@ internal sealed class ActionGuard : IDisposable
 
     private readonly object _lock = new();
     private readonly IActionGame _game;
-    private readonly Dictionary<User32.VK, TimeSpan> _held = [];
+    private readonly Dictionary<User32.VK, KeyHold> _held = [];
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly TimeSpan _timeout;
     private readonly CancellationTokenSource _stopped = new();
@@ -65,39 +65,45 @@ internal sealed class ActionGuard : IDisposable
     {
         lock (_lock)
         {
-            ThrowIfStopped();
-            // 先登记再按下：按下途中出错也会抬起
-            _held[key] = _clock.Elapsed + duration + LeaseMargin;
-            _game.KeyDown(key);
+            GetOrPress(key).ActionUntil = _clock.Elapsed + duration + LeaseMargin;
         }
     }
 
     /// <summary>
-    /// 在后台按住，到时间由看护线程抬起，误差在一个检查间隔内。调用方不必等，也可以提前 <see cref="Release"/>。
-    /// 同一个键再按一次会重新计时
+    /// 在后台按住，到时间由看护线程抬起，误差在一个检查间隔内。调用方不必等，也可以提前 <see cref="ReleaseBackground"/>。
+    /// 同一个键再按一次会重新计时。和 <see cref="Hold"/> 各算各的：同一个键两边都按着时，都松开才真的抬起
     /// </summary>
-    internal void HoldFor(User32.VK key, TimeSpan duration)
+    internal void HoldInBackground(User32.VK key, TimeSpan duration)
     {
         lock (_lock)
         {
-            ThrowIfStopped();
-            var isHeld = _held.ContainsKey(key);
-            _held[key] = _clock.Elapsed + duration;
-            if (!isHeld)
-            {
-                _game.KeyDown(key);
-            }
+            GetOrPress(key).BackgroundUntil = _clock.Elapsed + duration;
         }
     }
 
-    /// <summary>抬起。已经被抬起时不做任何事</summary>
+    /// <summary>松开 <see cref="Hold"/> 按住的键。没按着时不做任何事，也不影响在后台按住的</summary>
     internal void Release(User32.VK key)
     {
         lock (_lock)
         {
-            if (_held.Remove(key))
+            if (_held.TryGetValue(key, out var hold))
             {
-                _game.KeyUp(key);
+                hold.ActionUntil = null;
+                ReleaseIfUnused(key, hold);
+            }
+        }
+    }
+
+    /// <summary>松开在后台按住的键</summary>
+    /// <param name="key">哪一个键，不给时全部松开</param>
+    internal void ReleaseBackground(User32.VK? key = null)
+    {
+        lock (_lock)
+        {
+            foreach (var (held, hold) in _held.Where(x => key is null || x.Key == key).ToList())
+            {
+                hold.BackgroundUntil = null;
+                ReleaseIfUnused(held, hold);
             }
         }
     }
@@ -174,9 +180,10 @@ internal sealed class ActionGuard : IDisposable
                     return;
                 }
 
-                foreach (var key in _held.Where(x => x.Value < _clock.Elapsed).Select(x => x.Key).ToList())
+                foreach (var (key, hold) in _held.ToList())
                 {
-                    Release(key);
+                    hold.Expire(_clock.Elapsed);
+                    ReleaseIfUnused(key, hold);
                 }
             }
 
@@ -209,19 +216,47 @@ internal sealed class ActionGuard : IDisposable
         }
     }
 
+    private KeyHold GetOrPress(User32.VK key)
+    {
+        ThrowIfStopped();
+        if (!_held.TryGetValue(key, out var hold))
+        {
+            // 先登记再按下：按下途中出错，看护线程下一轮就会抬起它
+            _held[key] = hold = new KeyHold();
+            _game.KeyDown(key);
+        }
+
+        return hold;
+    }
+
+    private void ReleaseIfUnused(User32.VK key, KeyHold hold)
+    {
+        if (hold is { ActionUntil: null, BackgroundUntil: null } && _held.Remove(key))
+        {
+            _game.KeyUp(key);
+        }
+    }
+
     private void ReleaseHeldKeys()
     {
         foreach (var key in _held.Keys.ToList())
         {
             _held.Remove(key);
-            try
-            {
-                _game.KeyUp(key);
-            }
-            catch (Exception)
-            {
-                // 一个键抬起失败，不能影响其余的键
-            }
+            _game.KeyUp(key);
+        }
+    }
+
+    /// <summary>一个按着的键：正在做的动作和后台各自要按到什么时候，没有按时为 null</summary>
+    private sealed class KeyHold
+    {
+        internal TimeSpan? ActionUntil { get; set; }
+
+        internal TimeSpan? BackgroundUntil { get; set; }
+
+        internal void Expire(TimeSpan now)
+        {
+            ActionUntil = ActionUntil < now ? null : ActionUntil;
+            BackgroundUntil = BackgroundUntil < now ? null : BackgroundUntil;
         }
     }
 }

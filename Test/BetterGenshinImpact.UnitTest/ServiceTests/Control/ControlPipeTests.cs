@@ -92,7 +92,10 @@ public sealed class ControlPipeTests : IAsyncDisposable
     public async Task GroupRun_ShouldPassNameAndReportBusinessFailure()
     {
         await using var client = await ConnectAsync();
-        Assert.True((bool)(await SendAsync(client, Request("group.run", """{"name":"每日"}""")))["success"]!);
+        var started = await SendAsync(client, Request("group.run", """{"name":"每日"}"""));
+        Assert.True((bool)started["success"]!);
+        Assert.Equal("group", (string?)started["data"]!["kind"]);
+        Assert.Equal("每日", (string?)started["data"]!["group"]);
         Assert.Equal(["每日"], _target.StartedGroups);
 
         _target.StartFailure = new ControlException("busy", "BetterGI 正在执行任务。");
@@ -182,6 +185,8 @@ public sealed class ControlPipeTests : IAsyncDisposable
     [InlineData("act", """{"kind":"press","key":"a"}""", "invalid_request")]
     [InlineData("act", """{"kind":"path","file":"a"}""", "invalid_request")]
     [InlineData("aiscript.snap", """{"index":-1}""", "invalid_request")]
+    [InlineData("record.start", """{"name":"../a"}""", "invalid_request")]
+    [InlineData("record.stop", null, "not_recording")]
     [InlineData("inventory.count", """{"names":[]}""", "invalid_request")]
     [InlineData("group.run", null, "invalid_request")]
     [InlineData("group.run", """{"name":" "}""", "invalid_request")]
@@ -197,6 +202,7 @@ public sealed class ControlPipeTests : IAsyncDisposable
         Assert.Empty(_target.StartedGroups);
         Assert.Null(_target.RunRequest);
         Assert.Null(_target.CountedNames);
+        Assert.Empty(_target.Records);
         // 业务失败不断开连接
         Assert.True((bool)(await SendAsync(client, Request("status")))["success"]!);
     }

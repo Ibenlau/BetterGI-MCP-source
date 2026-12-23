@@ -151,6 +151,20 @@ internal sealed class GameFrameObserver
         return _stateReader.Read(region);
     }
 
+    /// <summary>截一帧，读取状态后再从同一帧里读别的内容</summary>
+    internal T Read<T>(GameRuntime runtime, Func<ImageRegion, FrameState, T> read)
+    {
+        using var region = ToRegion(Capture(runtime.Capture));
+        return read(region, _stateReader.Read(region));
+    }
+
+    /// <summary>截一帧（彩色，原始大小），交给调用方读，不识别状态</summary>
+    internal T ReadFrame<T>(GameRuntime runtime, Func<Mat, T> read)
+    {
+        using var region = ToRegion(Capture(runtime.Capture));
+        return read(region.SrcMat);
+    }
+
     /// <summary>截一帧，只读取朝向，看不清时返回 null</summary>
     internal double? ReadYaw(GameRuntime runtime)
     {
@@ -162,14 +176,22 @@ internal sealed class GameFrameObserver
     internal IReadOnlyList<ScreenText> ReadTexts(GameRuntime runtime)
     {
         using var region = ToRegion(Capture(runtime.Capture));
-        double width = region.Width, height = region.Height;
-        return ScreenTextOcr.Service.OcrResult(region.SrcMat).Regions
+        return ReadTexts(region.SrcMat, FrameArea.Full);
+    }
+
+    /// <summary>识别画面上一块区域里的文字，坐标是在整张画面里的位置</summary>
+    internal static IReadOnlyList<ScreenText> ReadTexts(Mat frame, FrameArea area)
+    {
+        var pixels = area.ToPixels(frame.Width, frame.Height);
+        using var part = new Mat(frame, pixels);
+        double width = frame.Width, height = frame.Height;
+        return ScreenTextOcr.Service.OcrResult(part).Regions
             .Select(x =>
             {
                 var rect = x.Rect.BoundingRect();
                 return new ScreenText(x.Text,
-                    (int)(rect.Left * FrameArea.Max / width), (int)(rect.Top * FrameArea.Max / height),
-                    (int)(rect.Right * FrameArea.Max / width), (int)(rect.Bottom * FrameArea.Max / height));
+                    (int)((rect.Left + pixels.X) * FrameArea.Max / width), (int)((rect.Top + pixels.Y) * FrameArea.Max / height),
+                    (int)((rect.Right + pixels.X) * FrameArea.Max / width), (int)((rect.Bottom + pixels.Y) * FrameArea.Max / height));
             })
             .ToList();
     }

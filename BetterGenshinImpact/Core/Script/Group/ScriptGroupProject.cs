@@ -246,6 +246,7 @@ public partial class ScriptGroupProject : ObservableObject
 
             
             executionRecord.IsSuccessful = pathingTask.SuccessEnd;
+            executionRecord.IsRouteGivenUp = pathingTask.SuccessEnd && pathingTask.Route.HasUnfinishedPart;
             OtherConfig.AutoRestart autoRestart = TaskContext.Instance().Config.OtherConfig.AutoRestartConfig;
             if (!pathingTask.SuccessEnd)
             {

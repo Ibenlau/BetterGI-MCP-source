@@ -18,6 +18,9 @@ internal sealed class CameraActions(IActionGame game)
     /// <summary>目标离画面正中在这个角度以内就算对准，1 度约为画面高度的 2%</summary>
     internal const double CenterTolerance = 0.6;
 
+    /// <summary>预计目标至少动这么多度，才用来量镜头转动和目标移动的比例</summary>
+    private const double MinScaleStep = 1.5;
+
     /// <summary>转向到位的误差。小地图朝向的分辨率约 0.5 度</summary>
     private const double YawTolerance = 1;
 
@@ -28,10 +31,12 @@ internal sealed class CameraActions(IActionGame game)
     private const int MaxTurnRetries = 4;
 
     /// <summary>平时的镜头灵敏度</summary>
-    private readonly CameraGain _gain = new(game.InitialCountsPerDegree);
+    private readonly CameraGain _gain = new(() => game.InitialCountsPerDegree);
 
-    /// <summary>瞄准时的灵敏度在游戏里是单独的设置，所以分开学习</summary>
-    internal CameraGain AimGain { get; } = new(game.InitialCountsPerDegree);
+    private CameraGain? _aimGain;
+
+    /// <summary>瞄准时的灵敏度在游戏里是单独的设置，所以分开学习。默认和平时一样，没学到时就用平时的</summary>
+    internal CameraGain AimGain => _aimGain ??= new CameraGain(() => _gain.CountsPerDegree);
 
     /// <summary>
     /// 水平方向按小地图闭环转到位；俯仰没有可靠的读数，只能按水平方向学到的比例估计
@@ -130,10 +135,11 @@ internal sealed class CameraActions(IActionGame game)
     /// <returns>按画面跟踪到正中为 true，没能对准为 false，始终没在画面上找到目标为 null</returns>
     internal async Task<bool?> CenterAsync(TargetTracker tracker, (double Turn, double Pitch) target, CameraGain gain, ActionGuard guard)
     {
-        // 目标少动了多少，镜头就要多转多少
-        double scaleX = 1, scaleY = 1;
+        var (scaleX, scaleY) = tracker.Scale;
         var isTracked = false;
-        var yaw = await ReadYawAsync(guard).ConfigureAwait(false);
+        bool isScaleXKnown = false, isScaleYKnown = false;
+        // 瞄准时镜头没动，朝向读数也会漂 2–3 度（2026-12-23 实机），只看画面
+        var yaw = gain == AimGain ? null : await ReadYawAsync(guard).ConfigureAwait(false);
         for (var i = 0; i < 8; i++)
         {
             var distance = Math.Max(Math.Abs(target.Turn), Math.Abs(target.Pitch));
@@ -149,7 +155,7 @@ internal sealed class CameraActions(IActionGame game)
             await MoveCameraAsync(turn * gain.CountsPerDegree, -pitch * gain.CountsPerDegree * PitchFactor, guard).ConfigureAwait(false);
             await guard.DelayAsync(TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
 
-            var newYaw = yaw is null ? null : await ReadYawAsync(guard).ConfigureAwait(false);
+            var newYaw = yaw is null ? null : await ReadSettledYawAsync(guard).ConfigureAwait(false);
             if (yaw is not null && newYaw is not null)
             {
                 // 水平方向有小地图可读，以实际转过的角度为准
@@ -160,20 +166,31 @@ internal sealed class CameraActions(IActionGame game)
                 }
                 else
                 {
+                    var before = gain.CountsPerDegree;
                     gain.Learn(turn, actual);
                     turn = actual;
+                    // 垂直方向按同一个灵敏度换算。它变了，这一步的角度和已量出的比例都要跟着变，否则同一个误差补两次
+                    pitch *= before / gain.CountsPerDegree;
+                    scaleY *= isScaleYKnown ? before / gain.CountsPerDegree : 1;
                 }
             }
 
             yaw = newYaw;
             (double Turn, double Pitch) expected = (target.Turn - turn / scaleX, target.Pitch - pitch / scaleY);
             using var frame = game.ReadGrayFrame();
-            if (tracker.Locate(frame, expected.Turn, expected.Pitch) is { } found
+            var isExpected = isScaleXKnown || isScaleYKnown
+                ? ((double Turn, double Pitch) x) => (!isScaleXKnown || IsConsistent(turn / scaleX, target.Turn - x.Turn))
+                                                     && (!isScaleYKnown || IsConsistent(pitch / scaleY, target.Pitch - x.Pitch))
+                : (Func<(double Turn, double Pitch), bool>?)null;
+            if (tracker.Locate(frame, expected.Turn, expected.Pitch, isExpected) is { } found
                 && IsPlausible(turn, target.Turn - found.Turn, 1.5) && IsPlausible(pitch, target.Pitch - found.Pitch, 3))
             {
                 isTracked = true;
+                isScaleXKnown |= Math.Abs(turn / scaleX) >= MinScaleStep;
+                isScaleYKnown |= Math.Abs(pitch / scaleY) >= MinScaleStep;
                 scaleX = Adjust(scaleX, turn / scaleX, target.Turn - found.Turn);
                 scaleY = Adjust(scaleY, pitch / scaleY, target.Pitch - found.Pitch);
+                tracker.Scale = (scaleX, scaleY);
                 target = found;
             }
             else
@@ -191,10 +208,16 @@ internal sealed class CameraActions(IActionGame game)
             return moved >= min - tolerance && moved <= max + tolerance;
         }
 
+        // 前一步已量出目标动多少，这一步差太多就是认成了旁边远近不同的东西
+        static bool IsConsistent(double expected, double moved)
+        {
+            return Math.Abs(moved - expected) <= Math.Max(1.2, Math.Abs(expected) * 0.4);
+        }
+
         // 转得太少时误差占比大，不用来修正
         static double Adjust(double scale, double expected, double actual)
         {
-            return Math.Abs(expected) < 1.5 ? scale : Math.Clamp(scale / Math.Clamp(actual / expected, 0.4, 2.5), 0.25, 4);
+            return Math.Abs(expected) < MinScaleStep ? scale : Math.Clamp(scale / Math.Clamp(actual / expected, 0.4, 2.5), 0.25, 4);
         }
     }
 
@@ -297,6 +320,25 @@ internal sealed class CameraActions(IActionGame game)
         }
 
         return null;
+    }
+
+    /// <summary>小地图朝向有时晚一拍才跟上镜头，读到不再变为止，否则会以为没转够而把灵敏度学偏</summary>
+    private async Task<double?> ReadSettledYawAsync(ActionGuard guard)
+    {
+        var yaw = await ReadYawAsync(guard).ConfigureAwait(false);
+        for (var i = 0; i < 5 && yaw is not null; i++)
+        {
+            await guard.DelayAsync(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false);
+            var next = await ReadYawAsync(guard).ConfigureAwait(false);
+            if (next is null || Math.Abs(Normalize(next.Value - yaw.Value)) <= YawTolerance)
+            {
+                return next;
+            }
+
+            yaw = next;
+        }
+
+        return yaw;
     }
 
     /// <summary>分成小步匀速移动，一次移动太多时游戏可能丢掉一部分</summary>

@@ -46,7 +46,6 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.I18n
             ],
             ["it"] =
             [
-                "Common.Use",
                 "Common.Cancel",
                 "Resin.ReplenishOriginal",
                 "Resin.Insufficient",

@@ -20,6 +20,9 @@ internal sealed class AiScriptAssets : IDisposable
     /// <summary>识别图，彩色，按 1920×1080 的画面截取</summary>
     internal Dictionary<string, Mat> Images { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>录制时打怪的角色，回放时只用他们打。不是录制的脚本为 null</summary>
+    internal IReadOnlyList<string>? Fighters { get; set; }
+
     public void Dispose()
     {
         foreach (var image in Images.Values)

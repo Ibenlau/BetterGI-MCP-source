@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.Recording;
 
 namespace BetterGenshinImpact.Service.Control;
 
@@ -25,6 +26,9 @@ internal sealed record ControlAiScript
 
     /// <summary>保存时间</summary>
     public DateTimeOffset? SavedAt { get; init; }
+
+    /// <summary>自动录制时的情况，不是录出来的为 null</summary>
+    public RecordingInfo? Recording { get; init; }
 
     /// <summary>各个步骤</summary>
     public IReadOnlyList<GameAction>? Steps { get; init; }
@@ -68,6 +72,9 @@ internal sealed record ControlAiScriptSaved(string Name, bool Replaced, int Step
 
     /// <summary>这次裁下的识别图，从上到下拼成一张，Base64 编码的 JPEG，供客户端核对有没有裁准</summary>
     public string? Preview { get; init; }
+
+    /// <summary>被换掉的旧脚本备份在哪个文件夹。原来没有同名脚本时为 null</summary>
+    public string? Backup { get; init; }
 }
 
 /// <summary>

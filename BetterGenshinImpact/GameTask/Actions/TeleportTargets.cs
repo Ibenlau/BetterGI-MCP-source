@@ -20,7 +20,7 @@ internal static class TeleportTargets
     private const string WaypointType = "TeleportWaypoint";
 
     /// <summary>做完任务就会消失，不能当作传送目标</summary>
-    private const string OneTimeDomainType = "OneTimeDomain";
+    internal const string OneTimeDomainType = "OneTimeDomain";
 
     /// <summary>符合说法的全部传送点</summary>
     /// <param name="points">全部传送点</param>

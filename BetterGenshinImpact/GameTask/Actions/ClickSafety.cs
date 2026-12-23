@@ -1,20 +1,32 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using BetterGenshinImpact.GameTask.Observation;
 
 namespace BetterGenshinImpact.GameTask.Actions;
 
 /// <summary>
 /// 拦下会消耗资源或影响账号的点击，交给用户自己点。宁可多拦，不可漏拦。
-/// 用户打开完全访问模式后不查，见 <see cref="FullAccess"/>
+/// 每一档拦哪些见 <see cref="AiAccessLevel"/>，完全访问也守着充值、抽卡、账号、销毁这条底线
 /// </summary>
 internal static class ClickSafety
 {
-    /// <summary>敏感词常见的认错写法。V6 模型实测会把“摧毁”认成繁体，把“刪”认成“制”，把“錬”认成“鍊”，把“ブ”认成“プ”</summary>
-    private static readonly string[] MisreadWords = ["摧毀", "制除", "精鍊", "アクティプ化"];
+    /// <summary>三档都拒绝的词，“完全访问”只查这些。出现在点击处、标题或确认框里就拒绝</summary>
+    private static readonly string[] HardFloorWords = [.. ClickSafetyWords.HardFloorCjk, .. ClickSafetyWords.HardFloorLatin];
 
-    /// <summary>出现在点击处、标题或确认框里就拒绝的词</summary>
-    private static readonly string[] BlockedWords = [.. ClickSafetyWords.BlockedCjk, .. MisreadWords, .. ClickSafetyWords.BlockedLatin];
+    /// <summary>“限制”这一档拒绝的词</summary>
+    private static readonly string[] BlockedWords =
+    [
+        .. HardFloorWords, .. ClickSafetyWords.BlockedCjk, .. ClickSafetyWords.BlockedLatin, .. ClickSafetyWords.ScarceMaterials
+    ];
+
+    /// <summary>“部分访问”这一档拒绝的词：去掉日常消耗，换成其中用一个少一个的树脂</summary>
+    private static readonly string[] PartialBlockedWords =
+    [
+        .. BlockedWords.Except(ClickSafetyWords.DailyCjk).Except(ClickSafetyWords.DailyLatin), .. ClickSafetyWords.ScarceResin
+    ];
 
     /// <summary>按下去就会生效的按钮，它们自己不说明后果，要看整个界面</summary>
     private static readonly string[] ConfirmWords = [.. ClickSafetyWords.ConfirmCjk, .. ClickSafetyWords.ConfirmLatin];
@@ -27,15 +39,24 @@ internal static class ClickSafety
     /// <summary>“拥有的摩拉/需要的摩拉”，例如 13451246/120000</summary>
     private static readonly Regex MoraCost = new(@"(\d{4,9})/(\d{4,9})$", RegexOptions.Compiled);
 
-    /// <summary>点击涉及消耗资源或影响账号的内容时拒绝</summary>
-    internal static void EnsureAllowed(IActionGame game, int x, int y)
-    {
-        if (game.IsFullAccess)
-        {
-            return;
-        }
+    /// <summary>“部分访问”放开日常的摩拉，确认框里一次要花的超过这个数仍然拦</summary>
+    private const int PartialMoraLimit = 100000;
 
-        if (FindBlockedWord(game.ReadTexts(), x, y) is { } word)
+    /// <summary>一个字都没认出来时，隔这么久再认一次。界面淡入比它快</summary>
+    private static readonly TimeSpan RereadDelay = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// 是不是真的在操控角色。弹窗刚出来时主界面的图标还在，会被认成大世界，但这时光标已经出现了，
+    /// 左键和 F、空格这些键都会落在弹窗上，要当成在菜单里
+    /// </summary>
+    internal static bool IsPlaying(IActionGame game, FrameState state) => state.Scene.IsPlaying() && !game.IsCursorVisible();
+
+    /// <summary>点击涉及消耗资源或影响账号的内容时拒绝</summary>
+    internal static async Task EnsureAllowedAsync(IActionGame game, int x, int y, ActionGuard guard)
+    {
+        // 只读一次：查到一半用户换了档，也按同一档查完
+        var level = game.Access;
+        if (FindBlockedWord(await ReadTextsAsync(game, guard).ConfigureAwait(false), x, y, level) is { } word)
         {
             throw new GameActionRejectedException("needs_user", $"这里涉及“{word}”，可能消耗资源或影响账号，动作没有执行。请让用户自己点。");
         }
@@ -45,17 +66,34 @@ internal static class ClickSafety
     /// 菜单里的按钮常绑着 F、R 等键，例如角色页的“强化”，按键和点它一样。
     /// 不知道按键对应哪个按钮，所以整个界面有消耗类文字就拒绝，改用点击时再看具体位置
     /// </summary>
-    internal static void EnsureKeyAllowed(IActionGame game)
+    internal static async Task EnsureKeyAllowedAsync(IActionGame game, ActionGuard guard)
     {
-        if (game.IsFullAccess)
-        {
-            return;
-        }
-
-        if (game.ReadTexts().Select(t => ScreenWords.Find(t.Text, BlockedWords)).FirstOrDefault(word => word is not null) is { } word)
+        var level = game.Access;
+        var texts = await ReadTextsAsync(game, guard).ConfigureAwait(false);
+        var blocked = texts.Select(t => ScreenWords.Find(t.Text, GetBlockedWords(level))).FirstOrDefault(word => word is not null)
+                      // F、空格也能按下确认框里的按钮
+                      ?? (texts.Any(IsConfirmButton) ? FindBlockedMora(texts, level) : null);
+        if (blocked is { } word)
         {
             throw new GameActionRejectedException("needs_user", $"这个界面上有“{word}”，按键可能正好触发它，动作没有执行。要点别的按钮请用 click_ui，要关掉界面请用 back；确实要做这件事，请让用户自己来。");
         }
+    }
+
+    /// <summary>
+    /// 读画面上的文字。游戏界面总有字，至少有 UID；一个都没有说明还在淡入，或没认出来，不能当成没有危险
+    /// </summary>
+    private static async Task<IReadOnlyList<ScreenText>> ReadTextsAsync(IActionGame game, ActionGuard guard)
+    {
+        var texts = game.ReadTexts();
+        if (texts.Count == 0)
+        {
+            await guard.DelayAsync(RereadDelay).ConfigureAwait(false);
+            texts = game.ReadTexts();
+        }
+
+        return texts.Count > 0
+            ? texts
+            : throw new GameActionRejectedException("unreadable", "画面上一个字都没认出来，看不出会不会消耗资源，动作没有执行。可能在过场或切换界面，等画面稳定后重新截图再试。");
     }
 
     /// <summary>光标没到位，或下面不是游戏窗口，点下去会点到别处</summary>
@@ -73,8 +111,9 @@ internal static class ClickSafety
     /// <param name="texts">画面上的全部文字</param>
     /// <param name="x">点击处，0–1000</param>
     /// <param name="y">点击处，0–1000</param>
+    /// <param name="level">按哪一档检查</param>
     /// <returns>命中的词，可以点击时为 null</returns>
-    internal static string? FindBlockedWord(IReadOnlyList<ScreenText> texts, int x, int y)
+    internal static string? FindBlockedWord(IReadOnlyList<ScreenText> texts, int x, int y, AiAccessLevel level = AiAccessLevel.Restricted)
     {
         // 点在文字上就只看这段文字，否则会被上下相邻的选项牵连。价格、数量说明不了后果，当作空白处
         var near = texts.Where(t => x >= t.Left - 10 && x <= t.Right + 10 && y >= t.Top - 5 && y <= t.Bottom + 5
@@ -88,15 +127,43 @@ internal static class ClickSafety
                 .Concat(FindInSameButton(texts, x, y)).ToList();
         }
 
-        var isConfirming = near.Any(t => ScreenWords.IsButton(t.Text, ConfirmWords));
+        var isConfirming = near.Any(IsConfirmButton);
         var related = isConfirming
             ? texts
             : near.Concat(texts.Where(t => t.Left < 300 && t.Bottom < 110)).ToList();
-        return related.Select(t => ScreenWords.Find(t.Text, BlockedWords)).FirstOrDefault(word => word is not null)
-               ?? (isConfirming && texts.Any(t => IsMoraCost(t.Text)) ? "摩拉" : null)
-               ?? (near.Any(t => ScreenWords.IsButton(t.Text, UseWords))
+        return related.Select(t => ScreenWords.Find(t.Text, GetBlockedWords(level))).FirstOrDefault(word => word is not null)
+               ?? (isConfirming ? FindBlockedMora(texts, level) : null)
+               ?? (level != AiAccessLevel.Full && near.Any(t => ScreenWords.IsButton(t.Text, UseWords) && !(level == AiAccessLevel.Partial && IsUsingDailyResin(texts, t)))
                    ? texts.Select(t => ScreenWords.Find(t.Text, ResinWords)).FirstOrDefault(word => word is not null)
                    : null);
+    }
+
+    private static string[] GetBlockedWords(AiAccessLevel level) => level switch
+    {
+        AiAccessLevel.Full => HardFloorWords,
+        AiAccessLevel.Partial => PartialBlockedWords,
+        _ => BlockedWords
+    };
+
+    private static bool IsConfirmButton(ScreenText text) => ScreenWords.IsButton(text.Text, ConfirmWords);
+
+    /// <summary>天赋升级和突破都要摩拉，“部分访问”放开它们就要放开小额的摩拉</summary>
+    private static string? FindBlockedMora(IReadOnlyList<ScreenText> texts, AiAccessLevel level) => level switch
+    {
+        AiAccessLevel.Full => null,
+        AiAccessLevel.Partial => texts.Any(t => GetMoraCost(t.Text) > PartialMoraLimit) ? "超过 10 万摩拉" : null,
+        _ => texts.Any(t => GetMoraCost(t.Text) > 0) ? "摩拉" : null
+    };
+
+    /// <summary>
+    /// 领秘境、地脉奖励时，每种树脂占一行，名称和“使用”在同一行。看这一行写的是不是原粹树脂或浓缩树脂；
+    /// 同一行没有名称的，例如在背包里使用，说明不了用的是哪种，仍然要拦
+    /// </summary>
+    private static bool IsUsingDailyResin(IReadOnlyList<ScreenText> texts, ScreenText button)
+    {
+        var row = texts.Where(t => t.Top < button.Bottom && button.Top < t.Bottom).ToList();
+        return row.Any(t => ScreenWords.Find(t.Text, ClickSafetyWords.DailyResin) is not null)
+               && row.All(t => ScreenWords.Find(t.Text, ClickSafetyWords.ScarceResin) is null);
     }
 
     private static bool IsSameLabel(ScreenText a, ScreenText b) =>
@@ -106,10 +173,11 @@ internal static class ClickSafety
     /// 升级确认框有的语言不写后果，只列出材料和摩拉，所以看数字。
     /// 血量也是这种写法，但当前值不会超过上限；摩拉不够时按钮本来就点不动
     /// </summary>
-    private static bool IsMoraCost(string text)
+    /// <returns>需要的摩拉，不是这种写法时为 0</returns>
+    private static int GetMoraCost(string text)
     {
         var match = MoraCost.Match(text.Replace(" ", string.Empty).Replace(",", string.Empty));
-        return match.Success && int.Parse(match.Groups[1].Value) > int.Parse(match.Groups[2].Value);
+        return match.Success && int.Parse(match.Groups[2].Value) is var cost && int.Parse(match.Groups[1].Value) > cost ? cost : 0;
     }
 
     /// <summary>

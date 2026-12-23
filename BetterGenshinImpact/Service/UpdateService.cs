@@ -2,6 +2,8 @@
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Http;
 using BetterGenshinImpact.Model;
+using BetterGenshinImpact.Service.Control;
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.View.Windows;
 using Microsoft.Extensions.Logging;
@@ -53,7 +55,7 @@ public class UpdateService : IUpdateService
         {
             if (option.Trigger == UpdateTrigger.Manual)
             {
-                await ThemedMessageBox.InformationAsync("开发隔离模式不检查更新。");
+                await ThemedMessageBox.ShowTranslatedAsync(I18nText.T("开发隔离模式不检查更新。"), ThemedMessageBox.MessageBoxIcon.Information);
             }
 
             return;
@@ -148,6 +150,11 @@ public class UpdateService : IUpdateService
                         if (!File.Exists(updaterExePath))
                         {
                             await ThemedMessageBox.ErrorAsync("更新程序不存在，请选择其他更新方式！");
+                            return;
+                        }
+
+                        if (!RecordingService.Instance.ConfirmExit())
+                        {
                             return;
                         }
 

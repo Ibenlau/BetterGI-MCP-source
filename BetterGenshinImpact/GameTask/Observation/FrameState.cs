@@ -14,7 +14,7 @@ internal sealed class FrameState
     [JsonProperty(NullValueHandling = NullValueHandling.Include)]
     public double? YawDeg { get; init; }
 
-    /// <summary>交互键旁的文字。没有交互键时为 null，有交互键但文字没认出时为空字符串</summary>
+    /// <summary>交互键旁的文字，对话里是高亮的选项。没有交互键时为 null，有交互键但文字没认出时为空字符串</summary>
     [JsonProperty(NullValueHandling = NullValueHandling.Include)]
     public string? InteractPrompt { get; init; }
 

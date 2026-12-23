@@ -13,10 +13,14 @@ using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Observation;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.TaskProgress;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.ChildSession;
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.Service.Interface;
+using BetterGenshinImpact.Service.Notification;
+using BetterGenshinImpact.Service.Notification.Model.Enum;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -47,8 +51,16 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
     private readonly GameFrameObserver _frameObserver = new();
     private readonly ActionPermission _permission = ActionPermission.Instance;
     private readonly TaskHandoff _handoff = TaskHandoff.Instance;
-    private readonly ControlScriptRunner _scriptRunner = new(ActionPermission.Instance, logger);
+    private readonly ControlScriptRunner _scriptRunner = ControlScriptRunner.Instance;
     private readonly ControlRouteSubscriber _routeSubscriber = new(logger);
+
+    /// <summary>暂停期间，AI 停手 10 分钟就提醒用户</summary>
+    private readonly HandoffReminder _handoffReminder = new(
+        () => TaskHandoff.Instance.IsActive,
+        () => DateTime.Now - (ControlActivity.Instance.LastUsedAt ?? DateTime.Now),
+        idle => RemindPaused(idle, logger),
+        TimeSpan.FromMinutes(10),
+        TimeSpan.FromSeconds(10));
 
     /// <summary>上一个操控的客户端和它最后一次动作的时刻</summary>
     private (int? ProcessId, long Time)? _controller;
@@ -80,12 +92,18 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             TaskRunning = isTaskRunning,
             TaskPaused = _handoff.IsActive,
             Group = progress?.CurrentScriptGroupName,
-            Project = _scriptRunner.IsRunning ? RunnerContext.Instance.CurrentScriptProject?.Name : progress?.CurrentScriptGroupProjectInfo?.Name,
+            Project = _scriptRunner.Current is { Running: true, Kind: not ControlScriptRunner.GroupKind } ? RunnerContext.Instance.CurrentScriptProject?.Name : progress?.CurrentScriptGroupProjectInfo?.Name,
             Run = _scriptRunner.Current,
             Subscription = _routeSubscriber.Current,
             GameAttached = TaskContext.Instance().IsInitialized,
+            Elevated = RuntimeHelper.IsElevated,
+            InputBlocked = IsInputBlocked(),
             ActionsAllowed = _permission.IsAllowed,
-            FullAccess = FullAccess.Instance.Read(),
+            AccessLevel = AiAccess.Instance.Level.ToString().ToLowerInvariant(),
+            FullAccess = AiAccess.Instance.IsFull,
+            CommandGroupsAllowed = AiAccess.Instance.AllowsCommands,
+            Recording = RecordingService.Instance.GetStatus(),
+            Attended = AiAttendance.Instance.IsAttended,
             HeldKeys = ToNames(_runningExecutor?.HeldKeys)
         };
     }
@@ -95,9 +113,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         var wasRunning = _routeSubscriber.Cancel() | IsTaskRunning;
         _runningExecutor?.Stop(ActionStopReasons.Released);
         // 独立任务在等待游戏启动时还没有拿到任务锁，所以无论如何都取消一次
-        CancellationContext.Instance.ManualCancel();
-        // 暂停中的任务不检查取消，放开后它才会结束
-        RunnerContext.Instance.IsSuspend = false;
+        ControlScriptRunner.CancelRunning();
 
         var stopwatch = Stopwatch.StartNew();
         while (IsTaskRunning && stopwatch.Elapsed < timeout)
@@ -106,7 +122,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             // 连续执行时，下一个配置组会换新的取消令牌，需要再次取消
             if (IsTaskRunning && !CancellationContext.Instance.IsCancellationRequested)
             {
-                CancellationContext.Instance.ManualCancel();
+                ControlScriptRunner.CancelRunning();
             }
         }
 
@@ -136,7 +152,18 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         }
 
         logger.LogWarning("脚本已暂停，现在由 MCP 操控。要让脚本继续，可以按“暂停当前脚本/独立任务”的快捷键");
+        _ = _handoffReminder.WatchAsync();
         return new ControlPauseResult(true);
+    }
+
+    /// <summary>写进日志（游戏遮罩上看得到），并发给用户设置过的通知渠道</summary>
+    private static void RemindPaused(TimeSpan idle, ILogger logger)
+    {
+        var message = string.Format(
+            I18nService.Instance.Translate("AI 暂停了脚本，已经 {0} 分钟没有动静，脚本还停着。要让它继续，请按“暂停当前脚本/独立任务”的快捷键；不想跑了，请停止任务"),
+            (int)Math.Round(idle.TotalMinutes));
+        logger.LogWarning("{Message}", message);
+        Notify.Event(NotificationEvent.TaskError).Send(message);
     }
 
     public async Task<ControlPauseResult> ResumeTaskAsync(User32.VK? key, CancellationToken cancellationToken)
@@ -145,6 +172,17 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         if (!_handoff.IsActive)
         {
             throw new ControlException("not_paused", "脚本没有停着，可能用户已经让它继续，或已经结束。");
+        }
+
+        if (key is not null)
+        {
+            EnsureInputReachesGame("没有按键，脚本还停着");
+        }
+
+        // 交回脚本后由 BetterGI 的任务接着跑，它们自己按这个设置切回游戏；这里只管要按的继续键
+        if (key is not null && TaskContext.Instance().Runtime is { Kind: GameRuntimeKind.Win32Window } current)
+        {
+            await BringGameToFrontAsync(current, cancellationToken).ConfigureAwait(false);
         }
 
         var warnings = new List<string>();
@@ -169,7 +207,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
                 {
                     if (!runtime.Window.IsForeground)
                     {
-                        throw new ControlException("game_not_foreground", "游戏窗口不在最前面，没有按键，脚本还停着。请让用户点一下游戏窗口。");
+                        throw new ControlException("game_not_foreground", NotForegroundMessage("没有按键，脚本还停着"));
                     }
 
                     // 要在放开之前按：有人把这个键同时设成了 BetterGI 的暂停键，放开后再按会又停住
@@ -190,12 +228,11 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         return new ControlPauseResult(isPaused, warnings.Count > 0 ? warnings : null);
     }
 
-    public Task StartGroupAsync(string name, CancellationToken cancellationToken)
+    public Task<ControlRun> StartGroupAsync(string name, CancellationToken cancellationToken)
     {
         // 检查和启动都在 UI 线程的同一次调用里完成，不会有两个请求同时通过检查
-        return InvokeOnUiAsync(() =>
+        return StartRunAsync(() =>
         {
-            EnsureCanStart();
             var scheduler = serviceProvider.GetRequiredService<ScriptControlViewModel>();
             if (scheduler.ScriptGroups.Count == 0)
             {
@@ -204,12 +241,22 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
 
             var group = scheduler.ScriptGroups.FirstOrDefault(x => x.Name == name)
                         ?? throw new ControlException("group_not_found", "配置组不存在。");
-            if (group.Projects.All(x => x.Status != "Enabled"))
+            var projects = group.Projects.Where(x => x.Status == "Enabled").ToList();
+            if (projects.Count == 0)
             {
                 throw new ControlException("group_disabled", "配置组里没有启用的任务。");
             }
 
-            _ = scheduler.OnStartMultiScriptGroupWithNamesAsync(name);
+            if (AiAccess.Instance.FindBlockedCommand(group.Projects) is not null)
+            {
+                throw new ControlException("commands_not_allowed",
+                    $"配置组“{name}”里有命令项，会以管理员权限在这台电脑上运行命令，用户没有允许 AI 启动这样的配置组，没有启动。"
+                    + "用户可以自己在 BetterGI 里启动它，或在 BetterGI 左侧的“MCP”页打开“允许 AI 启动带命令的配置组”。请把原因告诉用户，不要改配置组绕开。");
+            }
+
+            var startedAt = DateTime.Now;
+            return _scriptRunner.RunGroup(name, projects, startedAt,
+                scheduler.StartGroups([group], new TaskProgress { ScriptGroupNames = [name], IsStartedByMcp = true }));
         }, cancellationToken);
     }
 
@@ -255,10 +302,11 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         }
     }
 
-    /// <summary>用户已急停，或有任务、动作在进行时，拒绝启动新的</summary>
+    /// <summary>用户已急停、按键送不进游戏，或有任务、动作在进行时，拒绝启动新的</summary>
     private void EnsureCanStart()
     {
         EnsureAllowed();
+        EnsureInputReachesGame("没有执行");
 
         if (IsTaskRunning)
         {
@@ -269,11 +317,23 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         {
             throw new ControlException("busy", "正在执行一个动作，请等它做完。");
         }
+
+        EnsureNotAsking();
+    }
+
+    /// <summary>弹窗确认权限时不操控，免得按键、点击落在弹窗上，替用户回答了</summary>
+    private static void EnsureNotAsking()
+    {
+        if (UserConfirm.Instance.IsAsking)
+        {
+            throw new ControlException("busy", "BetterGI 正在弹窗等用户确认权限，没有执行。请让用户先回答弹窗。");
+        }
     }
 
     public async Task<ControlFrame> GetFrameAsync(ControlFrameRequest request, CancellationToken cancellationToken)
     {
         var runtime = await GetRuntimeAsync(cancellationToken).ConfigureAwait(false);
+        await BringGameToFrontAsync(runtime, cancellationToken).ConfigureAwait(false);
         if (runtime.Window.IsMinimized)
         {
             throw new ControlException("game_minimized", "游戏窗口已最小化，截不到画面，请先还原窗口。");
@@ -324,11 +384,15 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
 
     public async Task<ControlActResult> ActAsync(GameAction action, int? clientProcessId, CancellationToken disconnected)
     {
+        EnsureNotAsking();
         var runtime = await GetRuntimeAsync(disconnected).ConfigureAwait(false);
         if (runtime.Kind != GameRuntimeKind.Win32Window)
         {
             throw new ControlException("unsupported_game", "动作只支持本机运行的原神窗口，不支持云原神网页版。");
         }
+
+        EnsureInputReachesGame("动作没有执行");
+        await BringGameToFrontAsync(runtime, disconnected).ConfigureAwait(false);
 
         // 脚本停着时任务锁仍由它占用，动作向它借用操控权
         var borrowed = _handoff.TryBorrow();
@@ -342,6 +406,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             }
 
             _actionOwnsTaskLock = true;
+            PartyRecord.Forget(RunnerContext.Instance);
         }
 
         try
@@ -354,9 +419,11 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             }
 
             _permission.MarkUsed();
+            _stopNotice.Close();
             _runningExecutor = executor;
             // 识别画面较耗时，放到线程池执行
             var outcome = await Task.Run(() => executor.RunAsync(action, disconnected), disconnected).ConfigureAwait(false);
+            RecordingService.Instance.AddAction(action, outcome.Completed);
             return new ControlActResult
             {
                 Completed = outcome.Completed,
@@ -387,6 +454,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             }
             else
             {
+                PartyRecord.Forget(RunnerContext.Instance);
                 _actionOwnsTaskLock = false;
                 TaskControl.TaskSemaphore.Release();
             }
@@ -427,7 +495,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             case ActionStopReasons.UserStop:
                 throw new ControlException("user_stopped", "用户已急停，动作没有执行。只有用户能在 BetterGI 首页重新打开“允许 MCP 操控角色”，请先问用户。");
             case ActionStopReasons.FocusLost:
-                throw new ControlException("game_not_foreground", "游戏窗口不在最前面，动作没有执行。请让用户点一下游戏窗口。");
+                throw new ControlException("game_not_foreground", NotForegroundMessage("动作没有执行"));
             case ActionStopReasons.TaskResumed:
                 throw new ControlException("busy", "脚本已经继续运行，动作没有执行。");
             case not null:
@@ -457,6 +525,11 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
 
     public Task EnsureCanShutdownAsync(CancellationToken cancellationToken)
     {
+        if (RecordingService.Instance.GetExitProblem() is { } problem)
+        {
+            throw new ControlException("recording_active", $"{problem}。请先停止录制，都存好了再退出。");
+        }
+
         // 与托盘菜单“退出”的限制一致
         return InvokeOnUiAsync(() =>
         {
@@ -484,6 +557,22 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             finally
             {
                 Application.Current.Shutdown();
+            }
+        });
+    }
+
+    /// <summary>排到 UI 线程就返回。提醒出错只记日志，不影响别的</summary>
+    private static void PostToUi(Action action, ILogger logger)
+    {
+        _ = Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "没能更新 AI 脚本的弹窗提醒");
             }
         });
     }

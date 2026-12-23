@@ -15,6 +15,15 @@ namespace BetterGenshinImpact.GameTask.Actions;
 /// </summary>
 internal sealed class MovementActions(IActionGame game)
 {
+    /// <summary>走这么久还没贴上墙，就是墙不在前面</summary>
+    private static readonly TimeSpan ReachWall = TimeSpan.FromSeconds(3);
+
+    /// <summary>爬墙时每隔这么久看一次有没有往上走</summary>
+    private static readonly TimeSpan ClimbCheck = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>被挡住时，离录制的位置超过这么远才掉头。横挪一次约 0.33，差 0.3 就可能还被挡着，所以要两边都试一点</summary>
+    private const double ClimbShiftRange = 0.7;
+
     /// <summary>移动方向与对应的按键</summary>
     internal static readonly IReadOnlyDictionary<string, GIActions[]> Directions = new Dictionary<string, GIActions[]>
     {
@@ -95,13 +104,13 @@ internal sealed class MovementActions(IActionGame game)
         {
             while (!early.IsCancellationRequested)
             {
-                var state = game.ReadState();
+                var state = game.TryReadState();
                 // 一开始就不像在操控角色时，是模型看过画面后的决定，不再因为同一个判断停下
-                if (state.Scene != before.Scene && !state.Scene.IsPlaying())
+                if (state is not null && state.Scene != before.Scene && !state.Scene.IsPlaying())
                 {
                     reason = ActionStopReasons.SceneChanged;
                 }
-                else if (action.StopAtPrompt && before.InteractPrompt is null && state.InteractPrompt is not null)
+                else if (action.StopAtPrompt && before.InteractPrompt is null && state?.InteractPrompt is not null)
                 {
                     reason = ActionStopReasons.InteractPrompt;
                 }
@@ -166,5 +175,112 @@ internal sealed class MovementActions(IActionGame game)
             await guard.DelayAsync(TimeSpan.FromMilliseconds(350)).ConfigureAwait(false);
             await guard.PressAsync(key, ActionTools.TapDuration).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// 按住前进爬到顶。被梁或屋檐挡住时，在墙上横挪一点再爬：地图追踪走到墙根有误差，常常偏一点。
+    /// 一离开攀爬状态就松手，免得从屋顶另一边冲下去；晃了一下又在爬的就接着爬
+    /// </summary>
+    internal async Task ClimbAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome)
+    {
+        var limit = action.SecondsOr(60);
+        var forward = game.RequireKey(GIActions.MoveForward);
+        var clock = Stopwatch.StartNew();
+        var reachBy = ReachWall;
+        var (isOnWall, side, shifts) = (false, 0, 0);
+        var (checkAt, image) = (TimeSpan.Zero, Array.Empty<byte>());
+        try
+        {
+            guard.Hold(forward, limit);
+            while (clock.Elapsed < limit)
+            {
+                await guard.DelayAsync(TimeSpan.FromMilliseconds(80)).ConfigureAwait(false);
+                var state = game.ReadState();
+                if (!state.Scene.IsPlaying())
+                {
+                    outcome.StopReason = ActionStopReasons.SceneChanged;
+                    return;
+                }
+
+                if (state.Motion == FrameMotions.Climb)
+                {
+                    if (!isOnWall)
+                    {
+                        (isOnWall, checkAt, image) = (true, clock.Elapsed + ClimbCheck, game.ReadThumbnail());
+                    }
+                    else if (clock.Elapsed >= checkAt)
+                    {
+                        var now = game.ReadThumbnail();
+                        if (!ActionTools.IsClimbing(image, now))
+                        {
+                            guard.Release(forward);
+                            side = ChooseSide(side);
+                            outcome.Details["shifts"] = ++shifts;
+                            await HoldSideAsync(side).ConfigureAwait(false);
+                            // 横挪时掉下来了，不是爬到顶，要重新贴上墙
+                            isOnWall = game.ReadState().Motion == FrameMotions.Climb;
+                            reachBy = clock.Elapsed + ReachWall;
+                            now = game.ReadThumbnail();
+                            guard.Hold(forward, limit);
+                        }
+
+                        (checkAt, image) = (clock.Elapsed + ClimbCheck, now);
+                    }
+                }
+                else if (isOnWall)
+                {
+                    guard.Release(forward);
+                    if (!await game.WaitUntilAsync(() => game.ReadState().Motion == FrameMotions.Climb, TimeSpan.FromMilliseconds(500), guard).ConfigureAwait(false))
+                    {
+                        return;
+                    }
+
+                    guard.Hold(forward, limit);
+                }
+                else if (clock.Elapsed > reachBy)
+                {
+                    outcome.Fail("往前走了几秒没有贴上墙。看画面爬上去，再从下一步接着跑。");
+                    return;
+                }
+            }
+
+            outcome.Fail($"爬了 {limit.TotalSeconds:0} 秒还没到顶，可能被挡住了。看画面爬上去，再从下一步接着跑。");
+        }
+        finally
+        {
+            guard.Release(forward);
+            outcome.Details["seconds"] = Math.Round(clock.Elapsed.TotalSeconds, 1);
+        }
+
+        return;
+
+        // 1 往右，-1 往左
+        int ChooseSide(int last)
+        {
+            var offset = action.Top is { } top && game.ReadPosition(top.Map) is { } at ? GetRightOffset(at, top, action.YawDeg!.Value) : 0;
+            outcome.Details["offset"] = Math.Round(offset, 2);
+            return last == 0 || Math.Abs(offset) > ClimbShiftRange ? (offset < 0 ? -1 : 1) : last;
+        }
+
+        async Task HoldSideAsync(int to)
+        {
+            var key = game.RequireKey(to > 0 ? GIActions.MoveRight : GIActions.MoveLeft);
+            try
+            {
+                guard.Hold(key, TimeSpan.FromSeconds(1));
+                await guard.DelayAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+            }
+            finally
+            {
+                guard.Release(key);
+            }
+        }
+    }
+
+    /// <summary>面朝某个方位时，目标在右边多远，负数在左边。游戏坐标 X 向西、Y 向北</summary>
+    internal static double GetRightOffset(MapPoint from, MapPoint to, double yawDeg)
+    {
+        var yaw = yawDeg * Math.PI / 180;
+        return -(to.X - from.X) * Math.Cos(yaw) - (to.Y - from.Y) * Math.Sin(yaw);
     }
 }

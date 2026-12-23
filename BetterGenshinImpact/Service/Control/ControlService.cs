@@ -28,18 +28,17 @@ public sealed class ControlService(
             return Task.CompletedTask;
         }
 
-        // 写进日志，用户在游戏遮罩上就能看到急停起了作用
+        // 写进日志，用户在游戏遮罩上就能看到急停起了作用。任务有没有停下由 ControlStopGuard 写
         ActionPermission.Instance.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(ActionPermission.IsAllowed))
             {
                 logger.LogWarning(ActionPermission.Instance.IsAllowed
                     ? "已允许 MCP 操控角色"
-                    : "已停止 MCP 操控角色，需要恢复时请在首页重新打开");
+                    : "已关闭 MCP 操控，AI 不能再操控角色。需要恢复时请在首页重新打开");
             }
         };
 
-        FullAccess.Instance.Watch();
         _serverTask = Task.Run(() => RunServerAsync(_lifetimeCancellationTokenSource.Token), CancellationToken.None);
         return Task.CompletedTask;
     }

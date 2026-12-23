@@ -19,7 +19,7 @@ internal static class SceneAdvice
 
     internal static IEnumerable<string> Get(GameAction action, FrameState state)
     {
-        if (action.Kind is GameActionKinds.Wait or GameActionKinds.Sequence)
+        if (action.Kind is GameActionKinds.Wait or GameActionKinds.Sequence or GameActionKinds.Talk)
         {
             yield break;
         }

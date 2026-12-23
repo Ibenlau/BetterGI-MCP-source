@@ -41,4 +41,10 @@ public class ExecutionRecord
     /// </summary>
     [JsonProperty("is_successful")]
     public bool IsSuccessful { get; set; } = false;
+
+    /// <summary>
+    /// 路线算成功，其实有一段放弃了没走完。只给 AI 启动的运行看，没有这种情况时不写进文件
+    /// </summary>
+    [JsonProperty("is_route_given_up", DefaultValueHandling = DefaultValueHandling.Ignore)]
+    public bool IsRouteGivenUp { get; set; }
 }

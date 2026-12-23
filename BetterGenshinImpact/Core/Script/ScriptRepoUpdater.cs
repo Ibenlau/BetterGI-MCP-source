@@ -31,7 +31,7 @@ using Wpf.Ui.Violeta.Controls;
 
 namespace BetterGenshinImpact.Core.Script;
 
-public class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
+public partial class ScriptRepoUpdater : Singleton<ScriptRepoUpdater>
 {
     private readonly ILogger<ScriptRepoUpdater> _logger = App.GetLogger<ScriptRepoUpdater>();
 

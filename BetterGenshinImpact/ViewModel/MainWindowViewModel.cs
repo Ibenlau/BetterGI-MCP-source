@@ -35,6 +35,8 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using BetterGenshinImpact.Helpers.Http;
 using BetterGenshinImpact.Service.ChildSession;
+using BetterGenshinImpact.Service.Control;
+using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.ViewModel.Windows;
 using Newtonsoft.Json;
@@ -54,7 +56,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
     private readonly IInferenceModelDiagnostics _inferenceDiagnostics;
     private readonly InferenceRuntimeService _inferenceRuntime;
     private bool _inferenceStartupHandled;
-    public string Title => $"BetterGI · 更好的原神 · {Global.Version}{(RuntimeHelper.IsDebug ? " · Dev" : string.Empty)}{(LabMode.IsEnabled ? " · 隔离模式" : string.Empty)}";
+    public string Title => $"BetterGI · 更好的原神 · {Global.Version}{(RuntimeHelper.IsDebug ? " · Dev" : string.Empty)}{(LabMode.IsEnabled ? " · " + I18nText.T("隔离模式") : string.Empty)}";
     public bool IsChildSessionInstance =>
         InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession;
 
@@ -337,8 +339,26 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
         {
             e.Cancel = true;
             OnHide();
+            return;
+        }
+
+        // 先拦下，关窗口的事件走完再问：程序自己退出时关窗口拦不住，也等不到问，不会卡在没人回答的弹窗上
+        if (!_isExitConfirmed && RecordingService.Instance.GetExitProblem() is not null)
+        {
+            e.Cancel = true;
+            _ = Application.Current.Dispatcher.BeginInvoke(() =>
+            {
+                _isExitConfirmed = RecordingService.Instance.ConfirmExit();
+                if (_isExitConfirmed)
+                {
+                    Application.Current.MainWindow?.Close();
+                }
+            });
         }
     }
+
+    /// <summary>用户已经同意不录完就退出</summary>
+    private bool _isExitConfirmed;
 
     [RelayCommand]
     private void OnOpenFeed()

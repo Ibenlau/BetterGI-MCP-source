@@ -66,9 +66,9 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
 
                 case ControlOperations.GroupRun:
                     var name = ControlInput.ReadGroupName(request.Data);
-                    await target.StartGroupAsync(name, cancellationToken).ConfigureAwait(false);
+                    var groupRun = await target.StartGroupAsync(name, cancellationToken).ConfigureAwait(false);
                     logger.LogInformation("控制口：启动配置组 {Name}，来自进程 {ProcessId}", name, clientProcessId);
-                    return Ok();
+                    return Ok(groupRun);
 
                 case ControlOperations.ProjectRun:
                     var runRequest = ControlInput.ReadProjectRun(request.Data);
@@ -85,6 +85,18 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
 
                 case ControlOperations.AiScriptSnap:
                     return Ok(target.GetAiScriptSnap(ControlInput.ReadSnapIndex(request.Data)));
+
+                case ControlOperations.RecordStart:
+                    return Ok(await target.StartRecordingAsync(ControlInput.ReadRecord(request.Data).Name, cancellationToken).ConfigureAwait(false));
+
+                case ControlOperations.RecordMark:
+                    return Ok(target.MarkRecording(ControlInput.ReadRecord(request.Data).Message));
+
+                case ControlOperations.RecordStop:
+                    return Ok(await target.StopRecordingAsync().ConfigureAwait(false));
+
+                case ControlOperations.RecordRebuild:
+                    return Ok(target.RebuildRecording(ControlInput.ReadRecord(request.Data).Session));
 
                 case ControlOperations.InventoryCount:
                     var names = ControlInput.ReadItemNames(request.Data);

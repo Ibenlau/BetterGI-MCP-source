@@ -27,7 +27,7 @@ internal interface IControlTarget
     Task<ControlPauseResult> ResumeTaskAsync(User32.VK? key, CancellationToken cancellationToken);
 
     /// <summary>启动配置组，启动后立即返回，不等待执行完成</summary>
-    Task StartGroupAsync(string name, CancellationToken cancellationToken);
+    Task<ControlRun> StartGroupAsync(string name, CancellationToken cancellationToken);
 
     /// <summary>临时运行路线或脚本，参数的格式已经过校验。启动后立即返回</summary>
     Task<ControlRun> RunProjectAsync(ControlProjectRunRequest request, CancellationToken cancellationToken);
@@ -40,6 +40,18 @@ internal interface IControlTarget
 
     /// <summary>取最近一次 AI 脚本运行时截下的图。没有时抛出 <see cref="ControlException"/></summary>
     ControlFrame GetAiScriptSnap(int index);
+
+    /// <summary>开始自动录制。没打开开关、已经在录时抛出 <see cref="ControlException"/></summary>
+    Task<ControlRecording> StartRecordingAsync(string? name, CancellationToken cancellationToken);
+
+    /// <summary>在录制中做标记</summary>
+    ControlRecording MarkRecording(string? message);
+
+    /// <summary>停止录制，马上返回，脚本包在后台整理</summary>
+    Task<ControlRecordStopped> StopRecordingAsync();
+
+    /// <summary>重新整理以前的记录，不给名称时为最近一次。马上返回，在后台整理</summary>
+    ControlRecordStopped RebuildRecording(string? session);
 
     /// <summary>下载并订阅采集路线，启动后立即返回</summary>
     ControlSubscription SubscribeRoutes();

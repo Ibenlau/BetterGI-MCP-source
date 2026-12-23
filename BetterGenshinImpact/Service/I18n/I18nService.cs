@@ -47,6 +47,7 @@ public sealed class I18nService : INotifyPropertyChanged
         _translations = _useTraditionalChinese
             ? new Dictionary<string, string>()
             : LoadTranslations(language);
+        I18nOverlay.Load(_i18nDirectory, language);
 
         try
         {
@@ -65,6 +66,9 @@ public sealed class I18nService : INotifyPropertyChanged
 
     public string Translate(string key)
     {
+        // 增强版自己的译文优先，见 I18nOverlay
+        if (I18nOverlay.TryTranslate(key, out var overlay)) return overlay;
+
         if (_useTraditionalChinese)
         {
             return TraditionalChineseConverter.Convert(key);

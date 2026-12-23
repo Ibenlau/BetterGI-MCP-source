@@ -13,7 +13,7 @@ public sealed class AiScriptPackageTests : IDisposable
 {
     private const string Route = """{"info":{},"positions":[{"x":1,"y":2}]}""";
 
-    private readonly string _folder = Path.Combine(Path.GetTempPath(), $"BetterGI.UnitTest.{Guid.NewGuid():N}");
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), $"BetterGI.UnitTest.{Guid.NewGuid():N}", "McpScripts");
 
     private string Package => Path.Combine(_folder, "支线");
 
@@ -21,7 +21,7 @@ public sealed class AiScriptPackageTests : IDisposable
     {
         if (Directory.Exists(_folder))
         {
-            Directory.Delete(_folder, true);
+            Directory.Delete(Path.GetDirectoryName(_folder)!, true); // 备份在旁边的 McpScriptsBackups，一起删掉
         }
     }
 
@@ -110,6 +110,76 @@ public sealed class AiScriptPackageTests : IDisposable
         var exception = Assert.Throws<ControlException>(() => new AiScriptStore(_folder).Load("支线"));
         Assert.Equal("script_invalid", exception.Code);
         Assert.Contains(message, exception.Message);
+    }
+
+    private static string Repeat(string text, int count) => string.Concat(Enumerable.Repeat(text, count));
+
+    /// <summary>一条指令，里面每一步的 label 都是同一段文字，用参数 p 调用一次</summary>
+    private static string LabelScript(string label, int argLength, int steps = 1) => new JObject
+    {
+        ["name"] = "支线",
+        ["steps"] = new JArray(new JObject { ["kind"] = "call", ["command"] = "截图", ["args"] = new JObject { ["p"] = new string('长', argLength) } }),
+        ["commands"] = new JObject
+        {
+            ["截图"] = new JObject
+            {
+                ["params"] = new JArray("p"),
+                ["steps"] = new JArray(Enumerable.Range(0, steps).Select(_ => new JObject { ["kind"] = "snap", ["label"] = label }))
+            }
+        }
+    }.ToString();
+
+    /// <summary>参数、换好参数的一段文字、整个脚本都有上限，刚好到上限的照常能用</summary>
+    [Theory]
+    [InlineData(1, 1000, 1, null)]
+    [InlineData(1, 1001, 1, "最多 1000 字")]
+    [InlineData(10, 1000, 1, null)]
+    [InlineData(11, 1000, 1, "最多 10000 字")]
+    [InlineData(10, 1000, 50, "内容太多")]
+    [InlineData(300_000, 1000, 1, "最多 10000 字")]
+    [InlineData(300_000, 0, 1, "最多 10000 字")]
+    public void Save_ShouldLimitExpandedText(int uses, int argLength, int steps, string? message)
+    {
+        var json = LabelScript(Repeat("{p}", uses), argLength, steps);
+        if (message is null)
+        {
+            Assert.Contains(Save(json).Notes!, x => x.Contains("已截短"));
+            return;
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var exception = Assert.Throws<ControlException>(() => Save(json));
+        Assert.Equal("invalid_request", exception.Code);
+        Assert.Contains(message, exception.Message);
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 100 << 20); // 先查再换，不会真的展开
+        Assert.False(Directory.Exists(_folder)); // 没通过就什么也不写
+    }
+
+    /// <summary>一层层往里传，每一层都放大，也拦得住</summary>
+    [Fact]
+    public void Save_ShouldLimitNestedArgs()
+    {
+        var json = JObject.Parse(LabelScript("{p}", 600));
+        json["commands"]!["外层"] = JObject.Parse("""{"params":["p"],"steps":[{"kind":"call","command":"截图","args":{"p":"{p}{p}"}}]}""");
+        json["steps"]![0]!["command"] = "外层";
+
+        var exception = Assert.Throws<ControlException>(() => Save(json.ToString()));
+
+        Assert.Equal("invalid_request", exception.Code);
+        Assert.Contains("有 1200 字", exception.Message);
+    }
+
+    /// <summary>别人给的包直接放进文件夹、没经过保存的，运行前也拦</summary>
+    [Fact]
+    public void Load_ShouldLimitExpandedText()
+    {
+        Save(LabelScript("{p}", 1000));
+        Write("commands/截图.json", $$"""{"params":["p"],"steps":[{"kind":"snap","label":"{{Repeat("{p}", 11)}}"}]}""");
+
+        var exception = Assert.Throws<ControlException>(() => new AiScriptStore(_folder).Load("支线"));
+
+        Assert.Equal("script_invalid", exception.Code);
+        Assert.Contains("最多 10000 字", exception.Message);
     }
 
     [Fact]

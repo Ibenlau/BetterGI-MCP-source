@@ -17,6 +17,8 @@ public sealed class ForkUpdateSourceTests
 
     private const string MirrorZip = "https://dl.monodock.org/bettergi-mcp/BetterGI-MCP-0.68.0-mcp.20261220.zip";
 
+    private const string GitHubPage = "https://github.com/Ibenlau/BetterGI-MCP/releases/latest";
+
     private const string GitHubRelease = """{"tag_name":"v0.68.0+mcp.20261213"}""";
 
     [Fact]
@@ -33,6 +35,40 @@ public sealed class ForkUpdateSourceTests
         Assert.Equal(new ForkRelease("0.68.0+mcp.20261220", MirrorZip), release);
     }
 
+    /// <summary>两边都能用时取版本新的，一样新时用下载站的</summary>
+    [Theory]
+    [InlineData("0.68.0+mcp.20261212", false)]
+    [InlineData("0.68.0+mcp.20261213", true)]
+    [InlineData("0.68.0+mcp.20261214", true)]
+    public async Task NewerVersion_ShouldWin(string mirrorVersion, bool isMirror)
+    {
+        var release = await GetAsync($$"""{"version":"{{mirrorVersion}}","url":"{{MirrorZip}}"}""", GitHubRelease);
+
+        Assert.Equal(isMirror ? new ForkRelease(mirrorVersion, MirrorZip) : new ForkRelease("0.68.0+mcp.20261213", GitHubPage), release);
+    }
+
+    /// <summary>GitHub 一直不答复时，等够时间就用下载站的</summary>
+    [Fact]
+    public async Task SlowGitHub_ShouldNotHoldTheAnswer()
+    {
+        var never = new TaskCompletionSource();
+        using var httpClient = new HttpClient(new FakeHandler($$"""{"version":"0.68.0+mcp.20261220","url":"{{MirrorZip}}"}""", GitHubRelease, never.Task));
+        var release = await ForkUpdateSource.GetLatestAsync(httpClient, CancellationToken.None, TimeSpan.FromMilliseconds(50))
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(new ForkRelease("0.68.0+mcp.20261220", MirrorZip), release);
+    }
+
+    /// <summary>下载站先坏了，GitHub 再慢也要等它</summary>
+    [Fact]
+    public async Task BrokenMirror_ShouldWaitForSlowGitHub()
+    {
+        using var httpClient = new HttpClient(new FakeHandler(null, GitHubRelease, Task.Delay(300)));
+        var release = await ForkUpdateSource.GetLatestAsync(httpClient, CancellationToken.None, TimeSpan.FromMilliseconds(1));
+
+        Assert.Equal(new ForkRelease("0.68.0+mcp.20261213", GitHubPage), release);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("<html>不是清单</html>")]
@@ -43,7 +79,7 @@ public sealed class ForkUpdateSourceTests
     {
         var release = await GetAsync(manifest, GitHubRelease);
 
-        Assert.Equal(new ForkRelease("0.68.0+mcp.20261213", "https://github.com/Ibenlau/BetterGI-MCP/releases/latest"), release);
+        Assert.Equal(new ForkRelease("0.68.0+mcp.20261213", GitHubPage), release);
     }
 
     [Fact]
@@ -89,15 +125,24 @@ public sealed class ForkUpdateSourceTests
         return await ForkUpdateSource.GetLatestAsync(httpClient, CancellationToken.None);
     }
 
-    private sealed class FakeHandler(string? mirror, string? gitHub) : HttpMessageHandler
+    /// <param name="mirror">下载站清单的内容，null 表示 404</param>
+    /// <param name="gitHub">GitHub 接口的内容，null 表示 404</param>
+    /// <param name="gitHubDelay">GitHub 等它完成才答复</param>
+    private sealed class FakeHandler(string? mirror, string? gitHub, Task? gitHubDelay = null) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var body = request.RequestUri!.Host == "dl.monodock.org" ? mirror : gitHub;
-            return Task.FromResult(new HttpResponseMessage(body is null ? HttpStatusCode.NotFound : HttpStatusCode.OK)
+            var isMirror = request.RequestUri!.Host == "dl.monodock.org";
+            if (!isMirror && gitHubDelay is not null)
+            {
+                await gitHubDelay.WaitAsync(cancellationToken);
+            }
+
+            var body = isMirror ? mirror : gitHub;
+            return new HttpResponseMessage(body is null ? HttpStatusCode.NotFound : HttpStatusCode.OK)
             {
                 Content = new StringContent(body ?? "Not Found")
-            });
+            };
         }
     }
 }

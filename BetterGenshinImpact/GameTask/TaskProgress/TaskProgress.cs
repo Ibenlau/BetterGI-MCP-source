@@ -23,6 +23,13 @@ public partial class TaskProgress : ObservableObject
     [ObservableProperty] private bool _loop = false;
     //记录完成了几圈
     [ObservableProperty] private int _loopCount = 0;
+
+    /// <summary>
+    /// 是 MCP 启动的。不写进进度文件：那个文件谁都能改。自动重启时由启动参数带过去
+    /// </summary>
+    [JsonIgnore]
+    public bool IsStartedByMcp { get; set; }
+
     private int _consecutiveFailureCount = 0;
     
     private Progress? _next;

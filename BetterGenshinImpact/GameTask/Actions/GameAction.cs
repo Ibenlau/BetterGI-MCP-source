@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using BetterGenshinImpact.GameTask.Observation;
+using BetterGenshinImpact.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -110,6 +111,15 @@ internal static class GameActionKinds
     /// <summary>执行脚本包里的一条自定义指令。只能用在 AI 脚本里</summary>
     internal const string Call = "call";
 
+    /// <summary>推进对话直到回到大世界，按给定的文字选选项。只能用在 AI 脚本里</summary>
+    internal const string Talk = "talk";
+
+    /// <summary>镜头转到 yawDeg，按住前进贴墙往上爬，爬到顶就停。只能用在 AI 脚本里</summary>
+    internal const string Climb = "climb";
+
+    /// <summary>跟着任务导航走：停下按 V，看地上的星光，转向走一段，再停下重来。没走到时停下原因为 <see cref="ActionStopReasons.GuideLost"/></summary>
+    internal const string FollowGuide = "follow_guide";
+
     /// <summary>停下来交给模型或用户，做完再从下一步接着跑。只能用在 AI 脚本里</summary>
     internal const string Handoff = "handoff";
 
@@ -117,11 +127,25 @@ internal static class GameActionKinds
     /// 可以放进 AI 脚本的动作。比 <see cref="Steps"/> 多了点击界面：脚本是看过画面后写的，每次点击仍现场检查。
     /// 不含要转一圈截图、调时间的动作
     /// </summary>
-    internal static readonly IReadOnlySet<string> ScriptSteps = new HashSet<string>(Steps)
+    internal static IReadOnlySet<string> ScriptSteps { get; } = ScriptStepsFor(LabMode.IsEnabled);
+
+    /// <summary>
+    /// <see cref="FollowGuide"/> 会认错路、从高处走下去，修好并过了真机前只在隔离模式里能用
+    /// </summary>
+    internal static IReadOnlySet<string> ScriptStepsFor(bool isLabMode)
     {
-        ClickUi, Scroll, Open, Back, ElementalSight, AimShot, Hold, Release, WaitFor, Repeat, Snap,
-        Press, Path, Teleport, Fight, Call, Handoff
-    };
+        var steps = new HashSet<string>(Steps)
+        {
+            ClickUi, Scroll, Open, Back, ElementalSight, AimShot, Hold, Release, WaitFor, Repeat, Snap,
+            Press, Path, Teleport, Fight, Call, Talk, Climb, Handoff
+        };
+        if (isLabMode)
+        {
+            steps.Add(FollowGuide);
+        }
+
+        return steps;
+    }
 }
 
 /// <summary>
@@ -138,6 +162,15 @@ internal sealed record GameAction
     /// <summary>转到这个方位角，正北为 0，顺时针</summary>
     public double? YawDeg { get; init; }
 
+    /// <summary>爬墙时爬到顶的位置。被挡住时朝它横挪，不给就先往右试</summary>
+    public MapPoint? Top { get; init; }
+
+    /// <summary>爬墙前按坐标走准的拐点，最后一个是墙根。不给就从站的地方直接爬</summary>
+    public IReadOnlyList<MapPoint>? Approach { get; init; }
+
+    /// <summary>爬到顶之后按坐标走准的拐点：屋檐、崖边很窄，地图追踪会掉头或抄近路掉下去。不给就停在顶上</summary>
+    public IReadOnlyList<MapPoint>? Leave { get; init; }
+
     /// <summary>在当前俯仰的基础上再向上抬的度数，负数向下。读不出当前俯仰，所以没有绝对角度</summary>
     public double? PitchDeg { get; init; }
 
@@ -153,7 +186,7 @@ internal sealed record GameAction
     /// <summary>滚轮滚动的格数。不给时界面里滚 5 格，大世界里切换交互提示滚 1 格</summary>
     public int? Clicks { get; init; }
 
-    /// <summary>持续或按住的秒数</summary>
+    /// <summary>持续或按住的秒数；path 为最多走多久，不给就不限</summary>
     public double? Seconds { get; init; }
 
     /// <summary>移动时是否冲刺</summary>
@@ -204,7 +237,7 @@ internal sealed record GameAction
     /// <summary>后台按住、抬起的键，见 <see cref="AiScriptPlayer.HoldKeys"/>，抬起时不给表示全部抬起；press 时为一个字母或数字</summary>
     public string? Key { get; init; }
 
-    /// <summary>等待或提前结束重复的条件</summary>
+    /// <summary>等待或提前结束重复的条件；path 只看其中的 scene，路上进入这个界面就停下，算走完</summary>
     public AiScriptCondition? Until { get; init; }
 
     /// <summary>重复的次数</summary>
@@ -212,6 +245,9 @@ internal sealed record GameAction
 
     /// <summary>等不到时怎么办：stop 停下整个脚本（默认），continue 接着做下一步</summary>
     public string? OnTimeout { get; init; }
+
+    /// <summary>等不到交互提示时在附近小步挪动找，等不到剧情时往前走几步触发。自动录制写的步骤会带上</summary>
+    public bool Nearby { get; init; }
 
     /// <summary>截图的说明，写在结果里</summary>
     public string? Label { get; init; }
@@ -233,6 +269,9 @@ internal sealed record GameAction
 
     /// <summary>自定义指令的参数</summary>
     public JObject? Args { get; init; }
+
+    /// <summary>对话里依次要选的选项文字</summary>
+    public IReadOnlyList<string>? Choices { get; init; }
 
     /// <summary>停下来交接时，写给接手的模型或用户：现在要做什么</summary>
     public string? Message { get; init; }
@@ -318,6 +357,9 @@ internal static class ActionStopReasons
     /// <summary>移动途中界面变了，例如进入对话、角色倒下</summary>
     internal const string SceneChanged = "scene_changed";
 
+    /// <summary>跟着任务导航没走到：没看到星光、卡住或到时间。具体是哪种在 result 里</summary>
+    internal const string GuideLost = "guide_lost";
+
     /// <summary>移动途中出现了交互提示</summary>
     internal const string InteractPrompt = "interact_prompt";
 
@@ -336,6 +378,14 @@ internal static class ActionStopReasons
     /// <summary>AI 脚本走到了要交接的一步，这是有意安排的</summary>
     internal const string Handoff = "handoff";
 }
+
+/// <summary>
+/// 地图上的一点
+/// </summary>
+/// <param name="Map">地图名称，与路线里的 map_name 相同</param>
+/// <param name="X">游戏坐标</param>
+/// <param name="Y">游戏坐标</param>
+internal sealed record MapPoint(string Map, double X, double Y);
 
 /// <summary>
 /// AI 脚本里等待的条件。给了的几项要同时满足

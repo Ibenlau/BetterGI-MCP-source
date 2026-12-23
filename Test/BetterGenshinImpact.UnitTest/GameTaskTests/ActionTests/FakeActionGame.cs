@@ -41,10 +41,15 @@ internal sealed class FakeActionGame : IActionGame
 
     public bool IsCursorOnGame { get; set; } = true;
 
+    public bool IsAttended { get; init; }
+
     public volatile string? StopReason;
 
     /// <summary>按下某个键时游戏的反应</summary>
     public Action<User32.VK>? KeyPressed { get; set; }
+
+    /// <summary>松开某个键时游戏的反应，带上按住了多少秒</summary>
+    public Action<User32.VK, double>? KeyReleased { get; set; }
 
     public byte[] Thumbnail { get; set; } = new byte[64 * 36];
 
@@ -56,7 +61,8 @@ internal sealed class FakeActionGame : IActionGame
 
     public Func<FrameState> State { get; set; } = () => World();
 
-    public List<ScreenText> Texts { get; } = [];
+    /// <summary>画面上的文字。默认只有右下角的 UID，和真的游戏一样总有字</summary>
+    public List<ScreenText> Texts { get; } = [new("UID: 100000000", 880, 976, 960, 990)];
 
     public Dictionary<long, string> FrameScenes { get; } = [];
 
@@ -104,7 +110,7 @@ internal sealed class FakeActionGame : IActionGame
 
     public string? GetStopReason() => StopReason;
 
-    public bool IsFullAccess { get; set; }
+    public AiAccessLevel Access { get; set; }
 
     public User32.VK? GetKey(GIActions action) => UnboundActions.Contains(action)
         ? null
@@ -126,6 +132,7 @@ internal sealed class FakeActionGame : IActionGame
             GIActions.InteractionInSomeMode => User32.VK.VK_T,
             GIActions.QuickUseGadget => User32.VK.VK_Z,
             GIActions.OpenMap => User32.VK.VK_M,
+            GIActions.QuestNavigation => User32.VK.VK_V,
             >= GIActions.SwitchMember1 and <= GIActions.SwitchMember4 => (User32.VK)((int)User32.VK.VK_1 + (action - GIActions.SwitchMember1)),
             _ => throw new ArgumentOutOfRangeException(nameof(action), action, null)
         };
@@ -136,7 +143,17 @@ internal sealed class FakeActionGame : IActionGame
         KeyPressed?.Invoke(key);
     }
 
-    public void KeyUp(User32.VK key) => Record("up", key);
+    public void KeyUp(User32.VK key)
+    {
+        long down;
+        lock (_lock)
+        {
+            down = _events.LastOrDefault(x => x.Event == "down" && x.Key == key).Time;
+        }
+
+        Record("up", key);
+        KeyReleased?.Invoke(key, Stopwatch.GetElapsedTime(down).TotalSeconds);
+    }
 
     public void MoveCamera(int dx, int dy)
     {
@@ -146,6 +163,12 @@ internal sealed class FakeActionGame : IActionGame
             return;
         }
 
+        if (_staleReads <= 0)
+        {
+            _staleYaw = Yaw;
+        }
+
+        _staleReads = YawLag;
         Yaw = ((Yaw + dx / ActualCountsPerDegree) % 360 + 360) % 360;
         PitchCounts += dy;
     }
@@ -158,13 +181,29 @@ internal sealed class FakeActionGame : IActionGame
 
     public double Pitch => -PitchCounts / ActualPitchCountsPerDegree;
 
+    /// <summary>挡在景物前面、离角色很近的东西</summary>
+    public (Mat Image, Mat Mask)? Ledge { get; init; }
+
+    /// <summary>接下来的每一帧是否被特效盖住，看不见景物。用完后都看得见</summary>
+    public Queue<bool> HiddenFrames { get; } = [];
+
     public Mat ReadGrayFrame()
     {
         var frame = new Mat(TargetTracker.FrameSize, MatType.CV_8UC1, Scalar.Gray);
-        if (Scenery is not null)
+        if (Scenery is not null && !(HiddenFrames.TryDequeue(out var isHidden) && isHidden))
         {
             using var view = Mat.FromArray(TargetTracker.GetHomography(CameraActions.Normalize(Yaw) * Math.PI / 180, Pitch * Math.PI / 180));
             Cv2.WarpPerspective(Scenery, frame, view, TargetTracker.FrameSize);
+            if (Ledge is { } ledge)
+            {
+                // 镜头绕着角色转，近处的东西在画面上只移动约三分之一
+                using var nearView = Mat.FromArray(TargetTracker.GetHomography(CameraActions.Normalize(Yaw) * Math.PI / 540, Pitch * Math.PI / 540));
+                using var near = new Mat();
+                using var mask = new Mat();
+                Cv2.WarpPerspective(ledge.Image, near, nearView, TargetTracker.FrameSize);
+                Cv2.WarpPerspective(ledge.Mask, mask, nearView, TargetTracker.FrameSize, InterpolationFlags.Nearest);
+                near.CopyTo(frame, mask);
+            }
         }
 
         return frame;
@@ -193,7 +232,17 @@ internal sealed class FakeActionGame : IActionGame
 
     public FrameState ReadState() => State();
 
-    public double? ReadYaw() => FakeYaw ?? (IsYawReadable ? (Yaw + (CameraMoves % 2 == 0 ? YawNoise : -YawNoise) + 360) % 360 : null);
+    /// <summary>每次转动镜头后，接下来这么多次读到的还是转动前的朝向</summary>
+    public int YawLag { get; init; }
+
+    private int _staleReads;
+    private double _staleYaw;
+
+    public double? ReadYaw() => _staleReads-- > 0 ? _staleYaw : FakeYaw ?? (IsYawReadable ? (Yaw + (CameraMoves % 2 == 0 ? YawNoise : -YawNoise) + 360) % 360 : null);
+
+    public MapPoint? Position { get; set; }
+
+    public MapPoint? ReadPosition(string map) => Position;
 
     /// <summary>每次识别文字之后做什么，用来模拟这时画面变了</summary>
     public Action? TextsRead { get; set; }
@@ -246,6 +295,16 @@ internal sealed class FakeActionGame : IActionGame
     }
 
     public string? GetFrameScene(long frameId) => FrameScenes.GetValueOrDefault(frameId);
+
+    /// <summary>每次读到的导航星光。默认看不到</summary>
+    public Func<GuideTrail> Trail { get; set; } = () => default;
+
+    public GuideTrail ReadGuideTrail() => Trail();
+
+    /// <summary>每次读到的任务栏文字</summary>
+    public Func<IReadOnlyList<string>> QuestLines { get; set; } = () => [];
+
+    public IReadOnlyList<string> ReadQuestLines() => QuestLines();
 
     private void Record(string name, User32.VK key)
     {

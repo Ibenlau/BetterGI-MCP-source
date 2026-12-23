@@ -12,6 +12,7 @@ using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
+using BetterGenshinImpact.GameTask.Recording;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.Actions;
@@ -48,15 +49,19 @@ internal static class BuiltInTasks
                 throw new FileNotFoundException($"找不到战斗策略“{config.StrategyName}”，请让用户在 BetterGI 的自动战斗设置里重新选一个。");
             }
 
-            var param = new AutoFightParam(path, config)
+            // 回放录制的脚本时，和路线里的战斗一样只用录制时出手的角色，这时策略会换掉
+            return RecordedFighters.FightAsync(path, strategy =>
             {
-                Timeout = (int)Math.Ceiling(duration.TotalSeconds),
-                FightFinishDetectEnabled = true,
-                // 战后拾取可能比打架还久，留给模型自己决定
-                PickDropsAfterFightEnabled = false,
-                KazuhaPickupEnabled = false
-            };
-            return CombatTaskFactoryProvider.GetFactory(path).CreateTask(param).Start(cancellationToken);
+                var param = new AutoFightParam(strategy, config)
+                {
+                    Timeout = (int)Math.Ceiling(duration.TotalSeconds),
+                    FightFinishDetectEnabled = true,
+                    // 战后拾取可能比打架还久，留给模型自己决定
+                    PickDropsAfterFightEnabled = false,
+                    KazuhaPickupEnabled = false
+                };
+                return CombatTaskFactoryProvider.GetFactory(strategy).CreateTask(param).Start(cancellationToken);
+            }, cancellationToken);
         }, cancellationToken);
     }
 
@@ -102,10 +107,7 @@ internal static class BuiltInTasks
             }
 
             await executor.Pathing(path);
-            if (!executor.SuccessEnd)
-            {
-                throw new InvalidOperationException("路线没有走完，原因见 BetterGI 日志。");
-            }
+            executor.Route.EnsureFinished(executor.SuccessEnd);
         }, cancellationToken);
     }
 
@@ -138,7 +140,7 @@ internal static class BuiltInTasks
         await using var release = cancellationToken.Register(InputHub.ReleaseAll).ConfigureAwait(false);
         try
         {
-            await run().ConfigureAwait(false);
+            await PartyRecord.RunAsync(RunnerContext.Instance, run).ConfigureAwait(false);
         }
         finally
         {
