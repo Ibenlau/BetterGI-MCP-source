@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using BetterGenshinImpact.GameTask.Observation;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
@@ -10,13 +11,14 @@ namespace BetterGenshinImpact.GameTask.Recording;
 /// <summary>
 /// 从存好的小地图认出每个样本在哪。边录边认也行，录完再从头认也行，结果一样，认得慢只是晚一点认完。
 /// 一时认不出的先记下，前后有一处认出来了，再从那里一张挨一张往两头认，比每张都拿整张地图认快得多，也不会漏掉中间走过的路。
-/// 一直认不出时换别的地图试
+/// 一直认不出时换别的地图试。用完要释放，自己加载的地图才会放掉
 /// </summary>
 /// <param name="maps">地图名称，第一张先用，其余认不出时才试</param>
 /// <param name="open">加载一张地图，第一次用到时才调用</param>
 /// <param name="miniMaps">存着的小地图</param>
 /// <param name="logger">日志</param>
-internal sealed class SampleLocator(IReadOnlyList<string> maps, Func<string, GameLocator> open, MiniMapStore miniMaps, ILogger logger)
+/// <param name="cancellation">不认了，正在认的那一张认完就停</param>
+internal sealed class SampleLocator(IReadOnlyList<string> maps, Func<string, GameLocator> open, MiniMapStore miniMaps, ILogger logger, CancellationToken cancellation = default) : IDisposable
 {
     /// <summary>连着这么多张都接不上（约 10 秒），人多半已经走出能认的范围</summary>
     private const int MaxMisses = 40;
@@ -66,6 +68,9 @@ internal sealed class SampleLocator(IReadOnlyList<string> maps, Func<string, Gam
     /// <summary>补认时还有几处要试</summary>
     internal int Remaining { get; private set; }
 
+    /// <summary>样本都给完了，还有没认出来的，要 <see cref="Complete"/> 补认</summary>
+    internal bool HasLeftover => _leftover.Count > 0 || _unknown.Any(x => x is not null);
+
     /// <summary>有地图没加载成，还有一段怎么都认不出，可能就在那张地图上。全部认完再看</summary>
     internal bool IsMapMissing => _opened.ContainsValue(null) && (_current is null || _leftover.Any(x => x.Count(y => y is not null) > CheckReach));
 
@@ -107,7 +112,7 @@ internal sealed class SampleLocator(IReadOnlyList<string> maps, Func<string, Gam
             return false;
         }
 
-        if (!miniMaps.Contains(sample.T))
+        if (!miniMaps.Contains(sample.MiniMapTime))
         {
             return false;
         }
@@ -115,7 +120,7 @@ internal sealed class SampleLocator(IReadOnlyList<string> maps, Func<string, Gam
         // 传送落地时画面还在淡入，右侧队伍没显示全。这时的小地图不拿整张地图去找，只跟着前后认
         _hasSeenSlot |= sample.Slot is not null;
         var isClear = sample.Slot is not null || !_hasSeenSlot;
-        if (Read(sample, miniMap => _current.Locate(miniMap, sample.T, isClear)) is { } position)
+        if (Read(sample, miniMap => _current.Locate(miniMap, sample.MiniMapTime, sample.T, isClear)) is { } position)
         {
             Found(sample, _current, position);
             Spread(_unknown, _unknown.Count, _current, position);
@@ -193,7 +198,7 @@ internal sealed class SampleLocator(IReadOnlyList<string> maps, Func<string, Gam
 
     /// <summary>拿整张地图认，后一张也对得上才算，返回后一张的位置</summary>
     private Point2f? Search(RecordSample sample, RecordSample next, GameLocator map) =>
-        Read(sample, miniMap => Read(next, nextMap => map.LocateAnywhere(miniMap, nextMap)));
+        Read(sample, miniMap => Read(next, nextMap => map.LocateAnywhere(miniMap, sample.MiniMapTime, nextMap)));
 
     /// <summary>换别的地图认这一段，认出来了返回那张地图</summary>
     private GameLocator? TryOtherMaps(List<RecordSample?> block, int at)
@@ -291,6 +296,7 @@ internal sealed class SampleLocator(IReadOnlyList<string> maps, Func<string, Gam
     {
         if (!_opened.TryGetValue(name, out var map))
         {
+            cancellation.ThrowIfCancellationRequested();
             try
             {
                 map = open(name);
@@ -309,15 +315,24 @@ internal sealed class SampleLocator(IReadOnlyList<string> maps, Func<string, Gam
     /// <summary>一张出错不影响别的，当作没认出来</summary>
     private Point2f? Read(RecordSample sample, Func<Mat, Point2f?> locate)
     {
+        cancellation.ThrowIfCancellationRequested();
         try
         {
-            using var miniMap = miniMaps.Load(sample.T);
+            using var miniMap = miniMaps.Load(sample.MiniMapTime);
             return locate(miniMap);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             logger.LogDebug(exception, "自动录制：有一张小地图没处理成");
             return null;
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (var map in _opened.Values)
+        {
+            map?.Dispose();
         }
     }
 }

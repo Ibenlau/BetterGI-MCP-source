@@ -13,7 +13,8 @@ namespace BetterGenshinImpact.ViewModel.Pages;
 /// <param name="DeleteText">删小地图的按钮，写明能腾出多少</param>
 /// <param name="CanDelete">有没有小地图可以删。还没整理完的不能删，删了就认不出位置了</param>
 /// <param name="CanRebuild">正在整理的不用再点</param>
-public sealed record RecordedSessionItem(string Session, string Title, string Detail, string DeleteText, bool CanDelete, bool CanRebuild)
+/// <param name="IsRunning">正在整理，可以停下</param>
+public sealed record RecordedSessionItem(string Session, string Title, string Detail, string DeleteText, bool CanDelete, bool CanRebuild, bool IsRunning)
 {
     internal static RecordedSessionItem Create(RecordedSession session, bool isRunning)
     {
@@ -29,6 +30,6 @@ public sealed record RecordedSessionItem(string Session, string Title, string De
         };
         var time = session.Header.StartedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
         return new RecordedSessionItem(session.Session, session.Header.Name is { } name ? $"{time}  {name}" : time, detail,
-            I18nText.F("删掉小地图（{0} MB）", (session.MiniMapBytes + (1 << 20) - 1) >> 20), session.MiniMapBytes > 0 && session.Result is not null && !isRunning, !isRunning);
+            I18nText.F("删掉小地图（{0} MB）", (session.MiniMapBytes + (1 << 20) - 1) >> 20), session.MiniMapBytes > 0 && session.Result is not null && !isRunning, !isRunning, isRunning);
     }
 }

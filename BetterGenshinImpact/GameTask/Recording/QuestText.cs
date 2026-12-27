@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.Observation;
+using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.Recording;
 
@@ -14,6 +17,22 @@ internal static partial class QuestText
     internal static readonly int[] Region = [0, 170, 250, 350];
 
     private const double SameRatio = 0.7;
+
+    /// <summary>
+    /// 任务栏那一列文字的左边。任务名在 44 左右，连着图标认会到 21，“高处 30m”前面有箭头，在 55。
+    /// 走近的人头顶的名牌也会落进这块区域，但左边对不上（2026-12-23 实机在 81–88）
+    /// </summary>
+    private const int MinLeft = 15;
+
+    private const int MaxLeft = 65;
+
+    /// <summary>认一帧画面上的任务文字，从上到下，含距离行</summary>
+    internal static IReadOnlyList<string> Read(Mat frame) =>
+        PickLines(GameFrameObserver.ReadTexts(frame, new FrameArea(Region[0], Region[1], Region[2], Region[3])));
+
+    /// <summary>只留任务栏那一列的文字</summary>
+    internal static IReadOnlyList<string> PickLines(IEnumerable<ScreenText> texts) =>
+        texts.Where(x => x.Left is >= MinLeft and <= MaxLeft).OrderBy(x => x.Top).Select(x => x.Text).ToList();
 
     /// <summary>去掉距离和太短的碎片，没有可用的文字时为 null</summary>
     internal static string? Clean(IEnumerable<string> lines)

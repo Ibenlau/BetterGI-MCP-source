@@ -42,6 +42,14 @@ internal static class TeleportTargets
         return points.MinBy(p => (p.X - x) * (p.X - x) + (p.Y - y) * (p.Y - y))!;
     }
 
+    /// <summary>除了选中的，其他也符合说法的，由近到远</summary>
+    internal static List<string> DescribeOthers(IEnumerable<GiTpPosition> points, GiTpPosition target)
+    {
+        return points.Where(p => p != target)
+            .OrderBy(p => (p.X - target.X) * (p.X - target.X) + (p.Y - target.Y) * (p.Y - target.Y))
+            .Select(Describe).ToList();
+    }
+
     /// <summary>例如“蒙德 / 龙脊雪山 / 雪葬之都·旧宫 - 传送锚点”</summary>
     internal static string Describe(GiTpPosition point)
     {

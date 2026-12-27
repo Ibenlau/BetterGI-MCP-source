@@ -93,6 +93,40 @@ public sealed class TaskHandoffTests
         await task;
     }
 
+    /// <summary>刚查过任务停着，用户就按了继续：任务已经接着跑，不能再把操控权借出去</summary>
+    [Fact]
+    public async Task TryBorrow_ShouldGiveUp_WhenTaskResumesAtThatMoment()
+    {
+        var resumeAfterCheckOn = 0;
+        var handoff = new TaskHandoff(() =>
+        {
+            var isSuspended = _suspended;
+            if (Environment.CurrentManagedThreadId == resumeAfterCheckOn)
+            {
+                _suspended = false;
+            }
+
+            return isSuspended;
+        }, x => _suspended = x, () => false, () => { }, () => { });
+        var parked = handoff.Park();
+        Assert.True(await handoff.BeginAsync(Timeout, default));
+
+        resumeAfterCheckOn = Environment.CurrentManagedThreadId;
+        Assert.Null(handoff.TryBorrow());
+        resumeAfterCheckOn = 0;
+        Assert.False(handoff.IsTakenBack);
+
+        // 没借成就不能让任务白等，之后也还能再接手
+        await Task.Run(parked.Dispose).WaitAsync(TimeSpan.FromSeconds(2));
+        await handoff.EndAsync();
+        using (handoff.Park())
+        {
+            Assert.True(await handoff.BeginAsync(Timeout, default));
+            using var borrowed = handoff.TryBorrow();
+            Assert.NotNull(borrowed);
+        }
+    }
+
     [Fact]
     public async Task UserPause_ShouldSurviveHandoff()
     {

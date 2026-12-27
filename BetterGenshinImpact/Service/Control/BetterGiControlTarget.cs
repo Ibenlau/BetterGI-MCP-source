@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
-using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.Common;
@@ -31,7 +30,7 @@ namespace BetterGenshinImpact.Service.Control;
 /// <summary>
 /// 把控制口操作接到 BetterGI 现有功能上，效果与用户在界面上操作一致
 /// </summary>
-internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProvider, ILogger logger) : IControlTarget
+internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProvider, ILogger logger) : IControlTarget, IDisposable
 {
     private static readonly TimeSpan UiTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
@@ -78,7 +77,10 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
     /// </summary>
     /// <remarks>动作执行期间也占用任务锁，防止任务同时启动，但它不算任务</remarks>
     private bool IsTaskRunning =>
-        (!_actionOwnsTaskLock && TaskControl.TaskSemaphore.CurrentCount == 0) || RunnerContext.Instance.IsContinuousRunGroup || _scriptRunner.IsRunning;
+        (!_actionOwnsTaskLock && BgiHost.IsTaskLockHeld) || RunnerContext.Instance.IsContinuousRunGroup || _scriptRunner.IsRunning;
+
+    /// <summary>控制口关了才能调用。还没收尾的请求照样能看画面，只是认不出朝向</summary>
+    public void Dispose() => _frameObserver.Dispose();
 
     public ControlStatus GetStatus()
     {
@@ -95,7 +97,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             Project = _scriptRunner.Current is { Running: true, Kind: not ControlScriptRunner.GroupKind } ? RunnerContext.Instance.CurrentScriptProject?.Name : progress?.CurrentScriptGroupProjectInfo?.Name,
             Run = _scriptRunner.Current,
             Subscription = _routeSubscriber.Current,
-            GameAttached = TaskContext.Instance().IsInitialized,
+            GameAttached = BgiHost.IsAttached,
             Elevated = RuntimeHelper.IsElevated,
             InputBlocked = IsInputBlocked(),
             ActionsAllowed = _permission.IsAllowed,
@@ -120,7 +122,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         {
             await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
             // 连续执行时，下一个配置组会换新的取消令牌，需要再次取消
-            if (IsTaskRunning && !CancellationContext.Instance.IsCancellationRequested)
+            if (IsTaskRunning && !BgiHost.IsCancellationRequested)
             {
                 ControlScriptRunner.CancelRunning();
             }
@@ -146,7 +148,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             throw new ControlException("not_paused", "脚本这会儿停不下来，或刚好结束了，已恢复原样。可能在传送、播放动画，稍后再试，或取消任务。");
         }
 
-        if (TaskContext.Instance().Runtime is { Kind: GameRuntimeKind.Win32Window })
+        if (BgiHost.Runtime is { Kind: GameRuntimeKind.Win32Window })
         {
             InputHub.ReleaseAll();
         }
@@ -180,7 +182,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         }
 
         // 交回脚本后由 BetterGI 的任务接着跑，它们自己按这个设置切回游戏；这里只管要按的继续键
-        if (key is not null && TaskContext.Instance().Runtime is { Kind: GameRuntimeKind.Win32Window } current)
+        if (key is not null && BgiHost.Runtime is { Kind: GameRuntimeKind.Win32Window } current)
         {
             await BringGameToFrontAsync(current, cancellationToken).ConfigureAwait(false);
         }
@@ -188,7 +190,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         var warnings = new List<string>();
         using (_handoff.TryBorrow() ?? throw new ControlException("busy", "还有动作没做完，脚本没有继续。"))
         {
-            if (TaskContext.Instance().Runtime is { Kind: GameRuntimeKind.Win32Window } runtime)
+            if (BgiHost.Runtime is { Kind: GameRuntimeKind.Win32Window } runtime)
             {
                 InputHub.ReleaseAll();
                 try
@@ -234,11 +236,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         return StartRunAsync(() =>
         {
             var scheduler = serviceProvider.GetRequiredService<ScriptControlViewModel>();
-            if (scheduler.ScriptGroups.Count == 0)
-            {
-                scheduler.ReadScriptGroup();
-            }
-
+            scheduler.EnsureGroupsRead();
             var group = scheduler.ScriptGroups.FirstOrDefault(x => x.Name == name)
                         ?? throw new ControlException("group_not_found", "配置组不存在。");
             var projects = group.Projects.Where(x => x.Status == "Enabled").ToList();
@@ -256,7 +254,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
 
             var startedAt = DateTime.Now;
             return _scriptRunner.RunGroup(name, projects, startedAt,
-                scheduler.StartGroups([group], new TaskProgress { ScriptGroupNames = [name], IsStartedByMcp = true }));
+                scheduler.StartGroups([group], McpTaskProgress.Mark(new TaskProgress { ScriptGroupNames = [name] })));
         }, cancellationToken);
     }
 
@@ -346,11 +344,11 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             // 识别和压缩较耗时，放到线程池执行，不占用管道的续体
             result = await Task.Run(
                 () => _frameObserver.ObserveAsync(runtime, area, request.Grid, request.MaxWidth, MaxImageBytes, request.Frames,
-                    TimeSpan.FromSeconds(request.Seconds), cancellationToken),
+                    TimeSpan.FromSeconds(request.Seconds), cancellationToken, request.SmallImage),
                 cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException
-                                          && !ReferenceEquals(TaskContext.Instance().Runtime, runtime))
+                                          && !ReferenceEquals(BgiHost.Runtime, runtime))
         {
             // 截图途中截图器被停止或游戏退出，运行环境已经释放
             throw new ControlException("game_not_attached", "截图途中与游戏的连接断开了。");
@@ -398,7 +396,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         var borrowed = _handoff.TryBorrow();
         if (borrowed is null)
         {
-            if (RunnerContext.Instance.IsContinuousRunGroup || _scriptRunner.IsRunning || !await TaskControl.TaskSemaphore.WaitAsync(0, disconnected).ConfigureAwait(false))
+            if (RunnerContext.Instance.IsContinuousRunGroup || _scriptRunner.IsRunning || !await BgiHost.TryTakeTaskLockAsync(disconnected).ConfigureAwait(false))
             {
                 throw new ControlException("busy", _handoff.IsActive
                     ? "另一个动作还没做完，这个动作没有执行。"
@@ -413,6 +411,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         {
             var (game, executor) = GetActions(runtime);
             EnsureCanAct(game, runtime);
+            game.SmallImages = action.SmallImage;
             if (NoteController(clientProcessId) is { } warning)
             {
                 action = action with { Notes = [.. action.Notes, warning] };
@@ -437,7 +436,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             throw new ControlException(exception.Code, exception.Message);
         }
         catch (Exception exception) when (exception is not (OperationCanceledException or ControlException)
-                                          && !ReferenceEquals(TaskContext.Instance().Runtime, runtime))
+                                          && !ReferenceEquals(BgiHost.Runtime, runtime))
         {
             throw new ControlException("game_not_attached", "与游戏的连接中途断开了，按键已抬起，动作可能只做了一部分。");
         }
@@ -456,7 +455,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             {
                 PartyRecord.Forget(RunnerContext.Instance);
                 _actionOwnsTaskLock = false;
-                TaskControl.TaskSemaphore.Release();
+                BgiHost.ReleaseTaskLock();
             }
         }
     }
@@ -467,7 +466,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         var keys = ToNames(executor?.HeldKeys);
         var wasActing = executor?.Stop(ActionStopReasons.Released) == true;
         // 任务正在运行时不动它的按键，要停任务应当用 task.cancel
-        if ((!IsTaskRunning || _handoff.IsActive) && TaskContext.Instance().Runtime is { Kind: GameRuntimeKind.Win32Window })
+        if ((!IsTaskRunning || _handoff.IsActive) && BgiHost.Runtime is { Kind: GameRuntimeKind.Win32Window })
         {
             InputHub.ReleaseAll();
         }
@@ -547,7 +546,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         {
             try
             {
-                if (TaskContext.Instance().IsInitialized)
+                if (BgiHost.IsAttached)
                 {
                     InputHub.ReleaseAll();
                 }

@@ -42,6 +42,9 @@ internal sealed class AiScriptPlayer
     /// <summary>按时刻开始的步骤，晚了多久才提醒</summary>
     private static readonly TimeSpan LateTolerance = TimeSpan.FromMilliseconds(200);
 
+    /// <summary>脚本做完时，后台的键还差这么久以上没按完才提醒</summary>
+    private static readonly TimeSpan HoldTolerance = TimeSpan.FromMilliseconds(300);
+
     /// <summary>等画面时的检查间隔</summary>
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
 
@@ -111,6 +114,12 @@ internal sealed class AiScriptPlayer
                 }
 
                 return;
+            }
+
+            if (_guard.BackgroundLeft is var left && left > HoldTolerance)
+            {
+                // 只提醒，不替它等：有的脚本故意按得很久，靠做完来松手，接着按会走出去很远
+                _progress.Warning = $"最后一步做完时，后台按住的键还差 {left.TotalSeconds:0.0} 秒没按完，脚本一结束就松开了。想按满，就在 hold 后面加够 wait。";
             }
 
             _progress.ResumeFrom = null;
@@ -270,14 +279,17 @@ internal sealed class AiScriptPlayer
             case GameActionKinds.Path or GameActionKinds.Teleport or GameActionKinds.Fight:
                 // BetterGI 自己的流程要从没有按键的状态开始
                 _guard.ReleaseBackground();
-                RecordedFighters.Current = _assets.Fighters;
                 if (step.File is { } file)
                 {
                     outcome.Details["file"] = file;
                     step = step with { File = _assets.Paths[file] };
                 }
 
-                await _perform(step, _game.ReadState(), _guard, outcome).ConfigureAwait(false);
+                using (RecordedFighters.Use(_assets.Fighters))
+                {
+                    await _perform(step, _game.ReadState(), _guard, outcome).ConfigureAwait(false);
+                }
+
                 break;
 
             case GameActionKinds.Climb or GameActionKinds.FollowGuide:
@@ -420,8 +432,9 @@ internal sealed class AiScriptPlayer
             return true;
         }
 
+        // 只认这一块，不然等待时会一直整屏识字。裁的时候放宽一些，免得把贴着边的字切断
         var area = ToArea(condition.Region);
-        return _game.ReadTexts().Any(x => x.Text.Contains(text, StringComparison.OrdinalIgnoreCase)
+        return _game.ReadTexts(area.Expand(100, 40)).Any(x => x.Text.Contains(text, StringComparison.OrdinalIgnoreCase)
                                           && (x.Left + x.Right) / 2 is var cx && cx >= area.Left && cx <= area.Right
                                           && (x.Top + x.Bottom) / 2 is var cy && cy >= area.Top && cy <= area.Bottom);
     }

@@ -40,6 +40,15 @@ public sealed class TaskActionsTests
         }
     }
 
+    /// <summary>同名的有好几个时，要说得出其他几个叫什么</summary>
+    [Fact]
+    public void Teleport_ShouldNameOtherMatchesFromNearest()
+    {
+        var found = TeleportTargets.Find(Points, "雪葬之都");
+        Assert.Equal(["蒙德 / 龙脊雪山 / 雪葬之都·旧宫 - 七天神像-风", "蒙德 / 龙脊雪山 / 雪葬之都·近郊 - 传送锚点"],
+            TeleportTargets.DescribeOthers(found, found.Single(x => x.Id == "2")));
+    }
+
     [Fact]
     public async Task Teleport_ShouldReportWhereItWent()
     {
@@ -47,7 +56,8 @@ public sealed class TaskActionsTests
         var outcome = await Run(game, new GameAction { Kind = "teleport", To = "雪山" });
         Assert.True(outcome.Completed);
         Assert.Equal("雪山旁边的锚点", outcome.Details["to"]);
-        Assert.Equal(3, outcome.Details["otherMatches"]);
+        Assert.Equal(6, outcome.Details["otherMatches"]);
+        Assert.Equal(["甲", "乙", "丙", "丁", "戊"], (List<string>)outcome.Details["others"]!);
         Assert.Empty(game.Pressed); // 只有去神像才走近
     }
 

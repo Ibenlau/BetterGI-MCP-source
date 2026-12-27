@@ -44,13 +44,21 @@ internal static class FrameRenderer
         var size = new Size(Math.Max(1, (int)Math.Round(crop.Width * scale)), Math.Max(1, (int)Math.Round(crop.Height * scale)));
 
         var image = new Mat();
-        Cv2.Resize(crop, image, size, 0, 0, scale < 1 ? InterpolationFlags.Area : InterpolationFlags.Cubic);
-        if (grid)
+        try
         {
-            DrawGrid(image, area);
-        }
+            Cv2.Resize(crop, image, size, 0, 0, scale < 1 ? InterpolationFlags.Area : InterpolationFlags.Cubic);
+            if (grid)
+            {
+                DrawGrid(image, area);
+            }
 
-        return image;
+            return image;
+        }
+        catch
+        {
+            image.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -66,20 +74,28 @@ internal static class FrameRenderer
         var height = tiles[0].Height;
         var cellHeight = height + CaptionHeight;
         var sheet = new Mat(rows * cellHeight, columns * width, MatType.CV_8UC3, Scalar.Black);
-        for (var i = 0; i < tiles.Count; i++)
+        try
         {
-            var x = i % columns * width;
-            var y = i / columns * cellHeight;
-            using (var target = new Mat(sheet, new Rect(x, y + CaptionHeight, width, height)))
+            for (var i = 0; i < tiles.Count; i++)
             {
-                tiles[i].CopyTo(target);
+                var x = i % columns * width;
+                var y = i / columns * cellHeight;
+                using (var target = new Mat(sheet, new Rect(x, y + CaptionHeight, width, height)))
+                {
+                    tiles[i].CopyTo(target);
+                }
+
+                var caption = string.Create(CultureInfo.InvariantCulture, $"#{i + 1}  {seconds[i]:0.00}s");
+                Cv2.PutText(sheet, caption, new Point(x + 6, y + CaptionHeight - 7), Font, 0.55, Scalar.White, 1, LineTypes.AntiAlias);
             }
 
-            var caption = string.Create(CultureInfo.InvariantCulture, $"#{i + 1}  {seconds[i]:0.00}s");
-            Cv2.PutText(sheet, caption, new Point(x + 6, y + CaptionHeight - 7), Font, 0.55, Scalar.White, 1, LineTypes.AntiAlias);
+            return sheet;
         }
-
-        return sheet;
+        catch
+        {
+            sheet.Dispose();
+            throw;
+        }
     }
 
     /// <summary>拼图的列数</summary>
@@ -88,14 +104,18 @@ internal static class FrameRenderer
     /// <summary>
     /// 压缩成不超过指定大小的 JPEG。先降质量，仍然超限再缩小尺寸
     /// </summary>
-    internal static byte[] EncodeJpeg(Mat image, int maxBytes, out Size size)
+    /// <param name="image">要压缩的图</param>
+    /// <param name="maxBytes">最大字节数</param>
+    /// <param name="size">最后的尺寸</param>
+    /// <param name="small">从低一档的质量起，字还看得清，大小约是原来的一半</param>
+    internal static byte[] EncodeJpeg(Mat image, int maxBytes, out Size size, bool small = false)
     {
         var current = image;
         try
         {
             while (true)
             {
-                foreach (var quality in (int[])[88, 76, 62])
+                foreach (var quality in small ? (int[])[76, 62] : [88, 76, 62])
                 {
                     Cv2.ImEncode(".jpg", current, out var bytes, new ImageEncodingParam(ImwriteFlags.JpegQuality, quality));
                     if (bytes.Length <= maxBytes)
@@ -111,7 +131,16 @@ internal static class FrameRenderer
                 }
 
                 var smaller = new Mat();
-                Cv2.Resize(current, smaller, new Size(current.Width * 3 / 4, current.Height * 3 / 4), 0, 0, InterpolationFlags.Area);
+                try
+                {
+                    Cv2.Resize(current, smaller, new Size(current.Width * 3 / 4, current.Height * 3 / 4), 0, 0, InterpolationFlags.Area);
+                }
+                catch
+                {
+                    smaller.Dispose();
+                    throw;
+                }
+
                 if (!ReferenceEquals(current, image))
                 {
                     current.Dispose();

@@ -50,7 +50,20 @@ internal sealed class RouteResult
     }
 
     /// <summary>离开这一段，不管走没走完</summary>
-    internal void LeavePart() => HasUnfinishedPart |= !_isPartWalked;
+    /// <param name="fileName">路线的文件名。给了就把没走完的记进 <see cref="RouteGiveUps"/></param>
+    internal void LeavePart(string? fileName = null)
+    {
+        if (_isPartWalked)
+        {
+            return;
+        }
+
+        HasUnfinishedPart = true;
+        if (!string.IsNullOrEmpty(fileName))
+        {
+            RouteGiveUps.Instance.Add(fileName);
+        }
+    }
 
     /// <summary>没有真正走完时抛出异常，写明停在哪</summary>
     /// <param name="isSuccessEnd">官方的结果，见 <see cref="PathExecutor.SuccessEnd"/></param>

@@ -18,6 +18,9 @@ namespace BetterGenshinImpact.Service.Control;
 /// <param name="folder">存放的文件夹</param>
 internal sealed class AiScriptStore(string folder)
 {
+    /// <summary>同时只有一处在存或读。几个客户端、录制整理会各用各的实例，所以全程序共用一把锁</summary>
+    private static readonly object Lock = new();
+
     private readonly AiScriptBackups _backups = new(folder);
 
     /// <summary>
@@ -26,6 +29,14 @@ internal sealed class AiScriptStore(string folder)
     /// <param name="script">还没检查过的脚本</param>
     /// <param name="files">一起保存的文件，给了就存成脚本包</param>
     internal ControlAiScriptSaved Save(ControlAiScript script, AiScriptFiles? files = null)
+    {
+        lock (Lock)
+        {
+            return SaveOnce(script, files);
+        }
+    }
+
+    private ControlAiScriptSaved SaveOnce(ControlAiScript script, AiScriptFiles? files)
     {
         var name = ControlInput.CheckAiScriptName(script.Name);
         var (file, package) = (GetFile(name), GetPackage(name));
@@ -36,14 +47,27 @@ internal sealed class AiScriptStore(string folder)
         files?.AddTo(assets, package);
         var (checkedScript, notes) = ControlInput.CheckAiScript(script with { Recording = script.Recording ?? ReadRecording(process) }, assets);
 
-        // 全部检查过才写，没备份成就不写；主流程最后写，写到一半出错时旧的主流程还在，Load 照样能用
-        var backup = _backups.Keep(name);
-        files?.Write(folder, package);
+        // 全部检查过才写，没备份成就不写；主流程最后写，写到一半断电时旧的主流程还在，Load 照样能用
         var json = JObject.FromObject(checkedScript with { SavedAt = DateTimeOffset.Now }, InstanceIpcProtocol.Serializer).ToString(Formatting.Indented);
-        WriteFile(folder, isPackage ? process : file, Encoding.UTF8.GetBytes(json));
-        if (isPackage)
+        var backup = _backups.Keep(name);
+        try
         {
-            File.Delete(file);
+            files?.Write(folder, package);
+            WriteFile(folder, isPackage ? process : file, Encoding.UTF8.GetBytes(json));
+            if (isPackage)
+            {
+                File.Delete(file);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            if (_backups.TryRestore(name, backup))
+            {
+                throw;
+            }
+
+            throw new ControlException("save_failed", $"AI 脚本没能保存：{exception.Message}脚本包 {package} 里新旧混在一起，没能恢复，"
+                                                      + (backup is null ? "请把它删掉再存。" : $"原来的整份备份在 {backup}。"));
         }
 
         if (backup is not null)
@@ -64,6 +88,14 @@ internal sealed class AiScriptStore(string folder)
     /// <returns>可以直接执行的脚本、调整说明，以及附带内容，由调用方释放</returns>
     internal (ControlAiScript Script, IReadOnlyList<string> Notes, AiScriptAssets Assets) Load(string name)
     {
+        lock (Lock)
+        {
+            return LoadOnce(name);
+        }
+    }
+
+    private (ControlAiScript Script, IReadOnlyList<string> Notes, AiScriptAssets Assets) LoadOnce(string name)
+    {
         name = ControlInput.CheckAiScriptName(name);
         var (path, package) = (GetFile(name), GetPackage(name));
         var process = Path.Combine(package, AiScriptPackage.ProcessFile);
@@ -83,6 +115,7 @@ internal sealed class AiScriptStore(string folder)
                 throw new ControlException("script_not_found", assets is null ? $"没有这个 AI 脚本：{name}" : $"脚本包“{name}”里没有 {AiScriptPackage.ProcessFile}。");
             }
 
+            AiScriptPackage.EnsureReadable(new FileInfo(path), Path.GetFileName(path));
             var script = JToken.Parse(File.ReadAllText(path)).ToObject<ControlAiScript>(InstanceIpcProtocol.Serializer)
                          ?? throw new ControlException("script_invalid", "AI 脚本是空的。");
             assets ??= new AiScriptAssets();

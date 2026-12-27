@@ -22,8 +22,22 @@ internal sealed class MiniMapStore(string folder, Func<long>? getFreeSpace = nul
     /// <summary>积了很多时每个样本最多写这么多张，不耽误看下一帧</summary>
     internal const int WritesPerSample = 20;
 
+    private const string Extension = ".jpg";
+
+    /// <summary>以前存的是 PNG，照样能读</summary>
+    private const string OldExtension = ".png";
+
+    /// <summary>
+    /// 一张约 30 KB，是 PNG 的三分之一，放在内存里也不用进大对象堆。实测和 PNG 认出的一样多、一样准。
+    /// 后面两个数是 OpenCV 的 IMWRITE_JPEG_SAMPLING_FACTOR 和 …_444：颜色不减半，减半后要求严时会多认丢几张
+    /// </summary>
+    private static readonly ImageEncodingParam[] Quality = [new(ImwriteFlags.JpegQuality, 95), new((ImwriteFlags)7, 0x111111)];
+
     /// <summary>还没写进磁盘的</summary>
     private readonly ConcurrentDictionary<double, byte[]> _unsaved = new();
+
+    /// <summary>按先后写</summary>
+    private readonly ConcurrentQueue<double> _order = new();
 
     private readonly object _lock = new();
     private long _unsavedBytes;
@@ -35,60 +49,89 @@ internal sealed class MiniMapStore(string folder, Func<long>? getFreeSpace = nul
     /// <summary>有多少字节还只在内存里</summary>
     internal long UnsavedBytes => Interlocked.Read(ref _unsavedBytes);
 
+    /// <summary>磁盘写不进去、只能先放在内存里时为原因。能写了以后，积着的都写完才变回 null</summary>
+    internal string? Problem { get; private set; }
+
     /// <summary>存下一张</summary>
     /// <param name="time">这一帧的时刻，也是它的名字</param>
     /// <param name="miniMap">小地图</param>
-    /// <returns>磁盘写不进去、只能先放在内存里时为原因</returns>
-    internal string? Save(double time, Mat miniMap)
+    internal void Save(double time, Mat miniMap)
     {
         // OpenCV 自己写文件时认不得中文路径
-        Cv2.ImEncode(".png", miniMap, out var png);
-        _unsaved[time] = png;
-        Interlocked.Add(ref _unsavedBytes, png.Length);
-        return Flush(WritesPerSample);
+        Cv2.ImEncode(Extension, miniMap, out var image, Quality);
+        _unsaved[time] = image;
+        _order.Enqueue(time);
+        Interlocked.Add(ref _unsavedBytes, image.Length);
+        Flush(WritesPerSample);
     }
 
     /// <summary>把还在内存里的写进磁盘。别处正在写时，等它写完</summary>
     /// <param name="limit">这次最多写几张</param>
-    /// <returns>写不进去时为原因</returns>
-    internal string? Flush(int limit = int.MaxValue)
+    /// <returns>是不是全写进去了</returns>
+    internal bool Flush(int limit = int.MaxValue)
     {
         lock (_lock)
         {
-            foreach (var time in _unsaved.Keys.Order().Take(limit).ToList())
+            for (var i = 0; i < limit && _order.TryPeek(out var time); i++)
             {
+                // 先看有没有空间：磁盘满着时每个样本都会来一次，不能为它翻一遍积着的几万张
                 if (GetFreeSpace() < MinFreeSpace)
                 {
-                    return $"磁盘剩余空间不到 {MinFreeSpace >> 20} MB";
+                    Problem = $"磁盘剩余空间不到 {MinFreeSpace >> 20} MB";
+                    return false;
                 }
 
                 try
                 {
                     Directory.CreateDirectory(folder);
-                    File.WriteAllBytes(GetPath(time), _unsaved[time]);
+                    File.WriteAllBytes(GetPath(time, Extension), _unsaved[time]);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
-                    return exception.Message;
+                    Problem = exception.Message;
+                    return false;
                 }
 
-                if (_unsaved.TryRemove(time, out var png))
+                _order.TryDequeue(out _);
+                if (_unsaved.TryRemove(time, out var image))
                 {
-                    Interlocked.Add(ref _unsavedBytes, -png.Length);
+                    Interlocked.Add(ref _unsavedBytes, -image.Length);
                 }
             }
 
-            return null;
+            if (!_order.IsEmpty)
+            {
+                return false;
+            }
+
+            Problem = null;
+            return true;
         }
     }
 
-    internal bool Contains(double time) => _unsaved.ContainsKey(time) || File.Exists(GetPath(time));
+    /// <summary>还没写进磁盘的不要了。别处正在写时，等它写完</summary>
+    internal void Abandon()
+    {
+        lock (_lock)
+        {
+            _order.Clear();
+            _unsaved.Clear();
+            Interlocked.Exchange(ref _unsavedBytes, 0);
+            Problem = null;
+        }
+    }
+
+    internal bool Contains(double time) => _unsaved.ContainsKey(time) || FindFile(time) is not null;
 
     /// <summary>取出一张，由调用方释放</summary>
-    internal Mat Load(double time) => Cv2.ImDecode(_unsaved.TryGetValue(time, out var png) ? png : File.ReadAllBytes(GetPath(time)), ImreadModes.Color);
+    internal Mat Load(double time) =>
+        Cv2.ImDecode(_unsaved.TryGetValue(time, out var image) ? image : File.ReadAllBytes(FindFile(time) ?? throw new FileNotFoundException($"没有 {time} 秒的小地图")), ImreadModes.Color);
 
-    /// <summary>占了多少磁盘</summary>
+    /// <summary>占了多少磁盘。要把每个文件都看一遍</summary>
     internal long GetSize() => Directory.Exists(folder) ? new DirectoryInfo(folder).EnumerateFiles().Sum(x => x.Length) : 0;
+
+    /// <summary>最近一次多了或少了图是什么时候</summary>
+    internal DateTime Changed => Directory.GetLastWriteTimeUtc(folder);
 
     /// <summary>全部删掉，只在用户要求时用</summary>
     internal void Delete()
@@ -114,5 +157,7 @@ internal sealed class MiniMapStore(string folder, Func<long>? getFreeSpace = nul
 
     private long GetFreeSpace() => getFreeSpace?.Invoke() ?? GetFreeSpace(folder);
 
-    private string GetPath(double time) => Path.Combine(folder, time.ToString("00000.00", CultureInfo.InvariantCulture) + ".png");
+    private string? FindFile(double time) => new[] { GetPath(time, Extension), GetPath(time, OldExtension) }.FirstOrDefault(File.Exists);
+
+    private string GetPath(double time, string extension) => Path.Combine(folder, time.ToString("00000.00", CultureInfo.InvariantCulture) + extension);
 }

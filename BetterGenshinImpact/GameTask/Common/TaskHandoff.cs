@@ -44,6 +44,10 @@ internal sealed class TaskHandoff(
     private int _parkedTasks;
     private int _sleepingScripts;
     private int _borrowed;
+
+    /// <summary>现在没有动作借着操控权。任务恢复时等它，不用反复去看</summary>
+    private readonly ManualResetEventSlim _returned = new(true);
+
     private Task _watch = Task.CompletedTask;
 
     internal static TaskHandoff Instance { get; } = new(
@@ -128,7 +132,21 @@ internal sealed class TaskHandoff(
             return null;
         }
 
-        return new Lease(() => Volatile.Write(ref _borrowed, 0));
+        _returned.Reset();
+        var lease = new Lease(() =>
+        {
+            // 先通知再清标记：清掉之后马上就可能有人再借，那时不能再通知
+            _returned.Set();
+            Volatile.Write(ref _borrowed, 0);
+        });
+        if (IsActive)
+        {
+            return lease;
+        }
+
+        // 查完到借到之间，用户恢复了任务。任务那边看到没人借，已经接着跑了，这时动手就是两边一起操控
+        lease.Dispose();
+        return null;
     }
 
     /// <summary>
@@ -147,7 +165,7 @@ internal sealed class TaskHandoff(
         Interlocked.Increment(ref _parkedTasks);
         return new Lease(() =>
         {
-            SpinWait.SpinUntil(() => Volatile.Read(ref _borrowed) == 0, ReturnTimeout);
+            _returned.Wait(ReturnTimeout);
             Interlocked.Decrement(ref _parkedTasks);
         });
     }

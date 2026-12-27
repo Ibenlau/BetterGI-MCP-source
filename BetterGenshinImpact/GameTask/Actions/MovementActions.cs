@@ -37,7 +37,12 @@ internal sealed class MovementActions(IActionGame game)
         ["back_right"] = [GIActions.MoveBackward, GIActions.MoveRight]
     };
 
-    internal async Task MoveAsync(GameAction action, FrameState before, ActionGuard guard, GameActionOutcome outcome)
+    /// <param name="action">动作</param>
+    /// <param name="before">动作之前的状态</param>
+    /// <param name="guard">看护</param>
+    /// <param name="outcome">结果</param>
+    /// <param name="stopWhen">边走边看时，还有什么情况要马上停下，返回停下原因</param>
+    internal async Task MoveAsync(GameAction action, FrameState before, ActionGuard guard, GameActionOutcome outcome, Func<FrameState, string?>? stopWhen = null)
     {
         var duration = action.SecondsOr(1);
         var keys = Directions[action.Direction!].Select(game.RequireKey).ToList();
@@ -77,7 +82,7 @@ internal sealed class MovementActions(IActionGame game)
         }
         catch (OperationCanceledException) when (guard.StopReason is null)
         {
-            outcome.StopReason = reason;
+            // 是边走边看的那边让停的，原因在下面写
         }
         finally
         {
@@ -92,6 +97,8 @@ internal sealed class MovementActions(IActionGame game)
             await watching.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
 
+        // 等边走边看的那边也停了才算数：正好走到时间时才看到提示的，也是因为提示停下
+        outcome.StopReason = reason;
         if (reason == ActionStopReasons.InteractPrompt)
         {
             await ReturnToPromptAsync(action.Direction!, guard, outcome).ConfigureAwait(false);
@@ -113,6 +120,10 @@ internal sealed class MovementActions(IActionGame game)
                 else if (action.StopAtPrompt && before.InteractPrompt is null && state?.InteractPrompt is not null)
                 {
                     reason = ActionStopReasons.InteractPrompt;
+                }
+                else if (state is not null)
+                {
+                    reason = stopWhen?.Invoke(state);
                 }
 
                 if (reason is not null)

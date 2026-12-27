@@ -127,25 +127,11 @@ internal static class GameActionKinds
     /// 可以放进 AI 脚本的动作。比 <see cref="Steps"/> 多了点击界面：脚本是看过画面后写的，每次点击仍现场检查。
     /// 不含要转一圈截图、调时间的动作
     /// </summary>
-    internal static IReadOnlySet<string> ScriptSteps { get; } = ScriptStepsFor(LabMode.IsEnabled);
-
-    /// <summary>
-    /// <see cref="FollowGuide"/> 会认错路、从高处走下去，修好并过了真机前只在隔离模式里能用
-    /// </summary>
-    internal static IReadOnlySet<string> ScriptStepsFor(bool isLabMode)
+    internal static IReadOnlySet<string> ScriptSteps { get; } = new HashSet<string>(Steps)
     {
-        var steps = new HashSet<string>(Steps)
-        {
-            ClickUi, Scroll, Open, Back, ElementalSight, AimShot, Hold, Release, WaitFor, Repeat, Snap,
-            Press, Path, Teleport, Fight, Call, Talk, Climb, Handoff
-        };
-        if (isLabMode)
-        {
-            steps.Add(FollowGuide);
-        }
-
-        return steps;
-    }
+        ClickUi, Scroll, Open, Back, ElementalSight, AimShot, Hold, Release, WaitFor, Repeat, Snap,
+        Press, Path, Teleport, Fight, Call, Talk, Climb, FollowGuide, Handoff
+    };
 }
 
 /// <summary>
@@ -198,6 +184,9 @@ internal sealed record GameAction
     /// <summary>移动途中出现新的交互提示时是否停下</summary>
     public bool StopAtPrompt { get; init; } = true;
 
+    /// <summary>follow_guide 只从头顶往下看一眼路线，不走</summary>
+    public bool LookOnly { get; init; }
+
     /// <summary>跳起后是否展开风之翼</summary>
     public bool Glide { get; init; }
 
@@ -230,6 +219,9 @@ internal sealed record GameAction
 
     /// <summary>决定这个动作时看的是哪一帧。画面已经换了界面时附警告</summary>
     public long? FrameId { get; init; }
+
+    /// <summary>附的画面缩小、压得更小。给会话很长、图片越积越多的客户端用，只在最外层的动作上有效</summary>
+    public bool SmallImage { get; init; }
 
     /// <summary>AI 脚本里：从脚本开始算，第几秒开始这一步。不给时紧接着上一步</summary>
     public double? At { get; init; }
@@ -385,7 +377,11 @@ internal static class ActionStopReasons
 /// <param name="Map">地图名称，与路线里的 map_name 相同</param>
 /// <param name="X">游戏坐标</param>
 /// <param name="Y">游戏坐标</param>
-internal sealed record MapPoint(string Map, double X, double Y);
+internal sealed record MapPoint(string Map, double X, double Y)
+{
+    /// <summary>爬墙前后按坐标走准的那两段，各最多这么多点</summary>
+    internal const int MaxCount = 100;
+}
 
 /// <summary>
 /// AI 脚本里等待的条件。给了的几项要同时满足

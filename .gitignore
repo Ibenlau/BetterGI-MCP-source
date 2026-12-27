@@ -55,6 +55,3 @@ __pycache__/
 
 # Claude
 .claude/*
-!.claude/settings.json
-!.claude/hooks/
-!.claude/skills/

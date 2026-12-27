@@ -8,10 +8,10 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Script.Utils;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Actions;
-using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Observation;
 using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Service.I18n;
+using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.View.Windows;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Logging;
@@ -24,6 +24,12 @@ namespace BetterGenshinImpact.Service.Control;
 /// </summary>
 internal sealed partial class BetterGiControlTarget
 {
+    /// <summary>
+    /// 核对用的拼图最多多少字节。同一个答复里还有每一步的调整说明和三份名单，最多有两三百 KB，所以只用一半；
+    /// 装不下时整个答复都发不出去
+    /// </summary>
+    internal const int MaxPreviewBytes = InstanceIpcProtocol.MaxPayloadLength / 2 / 4 * 3;
+
     private readonly AiScriptStore _aiScripts = new(Global.Absolute(@"User\McpScripts"));
 
     /// <summary>都只是排到 UI 线程，马上返回：不能让脚本的结果等弹窗</summary>
@@ -93,7 +99,7 @@ internal sealed partial class BetterGiControlTarget
             }
 
             return (regions.Keys.Zip(crops).ToDictionary(x => x.First, x => x.Second.ToBytes()),
-                Convert.ToBase64String(FrameRenderer.EncodeJpeg(sheet, MaxImageBytes, out _)));
+                Convert.ToBase64String(FrameRenderer.EncodeJpeg(sheet, MaxPreviewBytes, out _)));
         }
         finally
         {
@@ -159,7 +165,7 @@ internal sealed partial class BetterGiControlTarget
         await InvokeOnUiAsync(() =>
         {
             EnsureCanStart();
-            if (!TaskControl.TaskSemaphore.Wait(0))
+            if (!BgiHost.TryTakeTaskLock())
             {
                 throw new ControlException("busy", "BetterGI 正在执行任务或另一个动作，AI 脚本没有运行。");
             }
@@ -170,6 +176,7 @@ internal sealed partial class BetterGiControlTarget
             {
                 var (game, executor) = GetActions(runtime);
                 EnsureCanAct(game, runtime);
+                game.SmallImages = false; // 脚本的截图事后才看，留清楚的
                 _permission.MarkUsed();
                 _stopNotice.Close();
                 _runningExecutor = executor;
@@ -204,7 +211,7 @@ internal sealed partial class BetterGiControlTarget
         _runningExecutor = null;
         PartyRecord.Forget(RunnerContext.Instance);
         _actionOwnsTaskLock = false;
-        TaskControl.TaskSemaphore.Release();
+        BgiHost.ReleaseTaskLock();
     }
 
     /// <summary>AI 脚本不走 BetterGI 的暂停，要停下请取消</summary>

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using BetterGenshinImpact.GameTask.Actions;
 
 namespace BetterGenshinImpact.GameTask.Recording;
 
@@ -46,6 +47,22 @@ internal static class RouteCleaner
         return Simplify(RemoveRetraces(Resample(SmoothMotion(track), minStep)), tolerance);
     }
 
+    /// <summary>
+    /// 爬墙前后那两段最多收 <see cref="MapPoint.MaxCount"/> 个点，在墙边转悠久了会超过。
+    /// 每次去掉离前后两点连线最近的那个，形状变得最少；首尾都留着
+    /// </summary>
+    internal static List<MapPoint> Thin(List<MapPoint> points)
+    {
+        while (points.Count > MapPoint.MaxCount)
+        {
+            points.RemoveAt(Enumerable.Range(1, points.Count - 2).MinBy(x => OffsetFrom(ToTrack(points[x]), ToTrack(points[x - 1]), ToTrack(points[x + 1]))));
+        }
+
+        return points;
+
+        static TrackPoint ToTrack(MapPoint point) => new(point.X, point.Y, null, point.Map);
+    }
+
     /// <summary>只出现一次的滑翔多半是认错，改成和前后一样</summary>
     private static List<TrackPoint> SmoothMotion(IReadOnlyList<TrackPoint> track)
     {
@@ -81,7 +98,8 @@ internal static class RouteCleaner
                 continue;
             }
 
-            for (var step = 1; step < distance; step++)
+            // 不在同一张地图上的两点之间没有路，不补点
+            for (var step = 1; double.IsFinite(distance) && step < distance; step++)
             {
                 var ratio = step / distance;
                 result.Add(point with { X = last.X + (point.X - last.X) * ratio, Y = last.Y + (point.Y - last.Y) * ratio });

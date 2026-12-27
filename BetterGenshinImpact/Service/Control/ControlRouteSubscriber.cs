@@ -5,7 +5,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Script;
-using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.ViewModel.Pages;
 using Microsoft.Extensions.Logging;
 
@@ -36,7 +35,7 @@ internal sealed class ControlRouteSubscriber(ILogger logger)
     /// <summary>开始订阅，立即返回，结果从 <see cref="Current"/> 看</summary>
     internal ControlSubscription Start()
     {
-        var repoUrl = ScriptRepoUpdater.ResolveRepoUrl(TaskContext.Instance().Config.ScriptConfig)
+        var repoUrl = ScriptRepoUpdater.GetRepoUrl(BgiHost.Config.ScriptConfig)
                       ?? throw new ControlException("repo_not_set", "用户在脚本仓库里选了“自定义”渠道，但没有填地址。请用户在 BetterGI 的脚本仓库里选好渠道。");
         lock (_lock)
         {

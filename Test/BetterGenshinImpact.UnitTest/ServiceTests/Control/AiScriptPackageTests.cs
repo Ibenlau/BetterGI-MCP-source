@@ -103,6 +103,7 @@ public sealed class AiScriptPackageTests : IDisposable
     [InlineData("commands/对话.json", """{"params":["NPC","等待"],"steps":[{"kind":"call","command":"对话","args":{"NPC":"a","等待":1}}]}""", "调用了自己")]
     [InlineData("commands/对话.json", """{"params":["NPC","等待"],"steps":[{"kind":"path","file":"..\\..\\x"}]}""", "没有叫")]
     [InlineData("commands/对话.json", """{"params":["别的"],"steps":[{"kind":"jump"}]}""", "缺少参数")]
+    [InlineData("commands/对话.json", """{"params":["NPC","等待",null],"steps":[{"kind":"jump"}]}""", "params")]
     public void Load_ShouldRejectWhatIsNotAllowed(string path, string content, string message)
     {
         Save(Steps);
@@ -110,6 +111,22 @@ public sealed class AiScriptPackageTests : IDisposable
         var exception = Assert.Throws<ControlException>(() => new AiScriptStore(_folder).Load("支线"));
         Assert.Equal("script_invalid", exception.Code);
         Assert.Contains(message, exception.Message);
+    }
+
+    /// <summary>单个脚本和脚本包的主流程也一样，大得离谱的不读进来</summary>
+    [Theory]
+    [InlineData("支线.json")]
+    [InlineData("支线/process.json")]
+    public void Load_ShouldRejectHugeFile(string file)
+    {
+        var path = Path.Combine(_folder, file);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, """{"name":"支线","steps":[{"kind":"jump"}]}""" + new string(' ', 4 << 20));
+
+        var exception = Assert.Throws<ControlException>(() => new AiScriptStore(_folder).Load("支线"));
+
+        Assert.Equal("script_invalid", exception.Code);
+        Assert.Contains("太大", exception.Message);
     }
 
     private static string Repeat(string text, int count) => string.Concat(Enumerable.Repeat(text, count));
@@ -190,6 +207,19 @@ public sealed class AiScriptPackageTests : IDisposable
         Assert.Contains("纯色", Assert.Throws<ControlException>(() => AiScriptPackage.DecodeImage("a", bytes)).Message);
         Assert.Throws<ControlException>(() => ControlInput.ReadAiScriptSave(JToken.Parse("""{"name":"a","images":{"..\\a":[0,0,50,50]}}""")));
         Assert.Throws<ControlException>(() => ControlInput.ReadAiScriptSave(JToken.Parse("""{"name":"a","images":{"a":[0,0,1920,1080]}}""")));
+    }
+
+    /// <summary>文件名不分大小写，也可以带扩展名写：存下来是同一个文件的，不能悄悄盖掉一个</summary>
+    [Theory]
+    [InlineData("A", "a")]
+    [InlineData("a", "a.json")]
+    public void Save_ShouldRejectSameFileTwice(string first, string second)
+    {
+        var command = JObject.Parse("""{"steps":[{"kind":"jump"}]}""");
+        var json = new JObject { ["name"] = "支线", ["commands"] = new JObject { [first] = command, [second] = command } };
+        var exception = Assert.Throws<ControlException>(() => ControlInput.ReadAiScriptSave(json));
+        Assert.Equal("invalid_request", exception.Code);
+        Assert.Contains("同一个文件", exception.Message);
     }
 
     /// <summary>走路线、执行指令、停下来交接，再从下一步接着跑到底</summary>

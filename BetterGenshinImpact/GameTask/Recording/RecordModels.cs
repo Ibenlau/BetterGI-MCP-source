@@ -49,6 +49,12 @@ internal sealed record RecordSample
 
     /// <summary>左上角的任务文字，一行一句，不含距离。这一刻没有读时为 null</summary>
     public string? Quest { get; init; }
+
+    /// <summary>站着没动，小地图和这一刻存下的一样，没有另存。自己存了一张，或者没有小地图的，为 null</summary>
+    public double? MiniMap { get; init; }
+
+    /// <summary>它的小地图存在哪一刻的名下</summary>
+    internal double MiniMapTime => MiniMap ?? T;
 }
 
 /// <summary>
@@ -69,14 +75,14 @@ internal sealed record RecordPosition(double T, double X, double Y, double? Conf
 internal sealed record RecordEnd(double T, string? Problem);
 
 /// <summary>
-/// 某一刻发生的事。与样本在同一条时间线上，以后 AI 跑图时由控制口的动作补充
+/// 某一刻发生的事。与样本在同一条时间线上，AI 跑图时由控制口的动作补充
 /// </summary>
 internal sealed record RecordEvent
 {
     /// <summary>手动标记：这里要停下来处理</summary>
     internal const string Mark = "mark";
 
-    /// <summary>MCP 经控制口做了一个动作</summary>
+    /// <summary>MCP 经控制口做了一个动作。时刻是做完、画面稳定并截好图的时候，不是按下的时候</summary>
     internal const string McpAction = "mcp_action";
 
     /// <summary>从开始录算起的秒数</summary>
@@ -107,7 +113,7 @@ internal sealed record RecordedCharacter(int Slot, string Name, string? Body);
 /// </summary>
 internal sealed record RecordHeader
 {
-    /// <summary>2 起小地图全部留着，录完有结束行。更早的为 0</summary>
+    /// <summary>2 起小地图都留着，站着没动时的几张一样的只留一张；录完有结束行。更早的为 0</summary>
     internal const int CurrentFormat = 2;
 
     public int Format { get; init; }

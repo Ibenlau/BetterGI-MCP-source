@@ -153,6 +153,20 @@ public sealed class CameraActionsTests
         Assert.InRange(game.Pitch - CameraActions.ToAngles(800, 700).Pitch, -1.5, 1.5);
     }
 
+    /// <summary>小地图把朝向认反、或突然跳到别的方向时，这次读数不能算，否则会以为目标到了画面外面，越转越远</summary>
+    [Theory]
+    [InlineData(40)] // 看着像转反了
+    [InlineData(-20)] // 看着像多转了好几倍
+    public async Task LookAt_ShouldIgnoreYawThatJumps(double yawNoise)
+    {
+        // 画面是空白的，跟踪不到目标，只能靠朝向和推算
+        var game = new FakeActionGame { YawNoise = yawNoise };
+
+        await Run(game, new GameAction { Kind = "look_at", X = 760, Y = 500 });
+
+        Assert.InRange(game.Yaw - CameraActions.ToAngles(760, 500).Turn, -2, 2);
+    }
+
     /// <summary>
     /// 目标下面紧挨着近处的窗台，镜头转动时窗台在画面上只移动约三分之一。
     /// 已经知道目标会动多少时，不能认成窗台，否则会以为转少了而转过头

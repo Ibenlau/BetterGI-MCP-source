@@ -20,6 +20,7 @@ internal sealed class SessionStore : IDisposable
     private readonly List<RecordEvent> _events = [];
     private readonly Channel<RecordSample> _added = Channel.CreateUnbounded<RecordSample>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     private readonly TaskCompletionSource _ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly StillMiniMap _still = new();
     private RecordHeader _header;
 
     /// <param name="path">原始记录的路径</param>
@@ -63,11 +64,11 @@ internal sealed class SessionStore : IDisposable
         }
     }
 
-    /// <summary>磁盘写不进去时为原因</summary>
-    internal string? DiskProblem { get; private set; }
-
     /// <summary>有一部分写不进磁盘，还只在内存里。正在写的不算</summary>
-    internal bool HasUnsaved => DiskProblem is not null;
+    internal bool HasUnsaved => _journal.Problem is not null || MiniMaps.Problem is not null;
+
+    /// <summary>有多少字节还只在内存里</summary>
+    internal long UnsavedBytes => _journal.UnsavedBytes + MiniMaps.UnsavedBytes;
 
     /// <summary>自己停下的原因，还在录或用户结束的为 null</summary>
     internal string? Problem { get; private set; }
@@ -77,14 +78,27 @@ internal sealed class SessionStore : IDisposable
 
     internal void Add(RecordSample sample, Mat? miniMap)
     {
-        // 先存图再记样本，中途退出后有样本的都找得到图
-        var reason = miniMap is null ? MiniMaps.Flush(MiniMapStore.WritesPerSample) : MiniMaps.Save(sample.T, miniMap);
+        // 先存图再记样本，中途退出后有样本的都找得到图。站着不动时每一刻都一样，只留第一张
+        if (miniMap is not null && _still.FindSame(sample.T, miniMap) is { } same)
+        {
+            (sample, miniMap) = (sample with { MiniMap = same }, null);
+        }
+
+        if (miniMap is null)
+        {
+            MiniMaps.Flush(MiniMapStore.WritesPerSample);
+        }
+        else
+        {
+            MiniMaps.Save(sample.T, miniMap);
+        }
+
         lock (_lock)
         {
             _samples.Add(sample);
         }
 
-        DiskProblem = _journal.Add(sample) ?? reason;
+        _journal.Add(sample);
         _added.Writer.TryWrite(sample);
     }
 
@@ -117,7 +131,7 @@ internal sealed class SessionStore : IDisposable
         lock (_lock)
         {
             Problem = end.Problem;
-            DiskProblem = _journal.End(end) ?? DiskProblem;
+            _journal.End(end);
             _added.Writer.TryComplete();
             _ended.TrySetResult();
         }
@@ -125,7 +139,16 @@ internal sealed class SessionStore : IDisposable
 
     /// <summary>把还在内存里的都写进磁盘，正在写的等它写完</summary>
     /// <returns>是不是全写进去了</returns>
-    internal bool Flush() => (DiskProblem = _journal.Flush() ?? MiniMaps.Flush()) is null;
+    internal bool Flush() => _journal.Flush() && MiniMaps.Flush();
+
+    /// <summary>录完了却写不进磁盘的不要了，把内存让出来。已经写进去的都留着</summary>
+    internal void Abandon()
+    {
+        // 文字记录很小，往往还写得下
+        _journal.Flush();
+        _journal.Abandon();
+        MiniMaps.Abandon();
+    }
 
     /// <summary>全部记录，还没有位置</summary>
     internal RecordSession ToSession()
@@ -136,5 +159,9 @@ internal sealed class SessionStore : IDisposable
         }
     }
 
-    public void Dispose() => _journal.Dispose();
+    public void Dispose()
+    {
+        _journal.Dispose();
+        _still.Dispose();
+    }
 }

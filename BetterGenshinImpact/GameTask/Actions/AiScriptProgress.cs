@@ -38,6 +38,9 @@ internal sealed class AiScriptProgress
     /// <summary>提前停下的原因，见 <see cref="ActionStopReasons"/></summary>
     internal string? StopReason { get; set; }
 
+    /// <summary>做完了，但有要提醒 AI 的</summary>
+    internal string? Warning { get; set; }
+
     /// <summary>没做完时，从顶层第几步接着跑</summary>
     internal int? ResumeFrom { get; set; }
 

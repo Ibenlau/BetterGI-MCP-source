@@ -75,6 +75,22 @@ public sealed class RecordingSaverTests : IDisposable
         Assert.Equal(2 + RecordedScriptSaver.MaxListedIssues, result.Info.Warnings.Count);
     }
 
+    /// <summary>名称截短后正好剩下 CON 这类设备名的，换一个存得下来的；重名时加编号</summary>
+    [Theory]
+    [InlineData("日落果", "日落果")]
+    [InlineData("CON                               x", "录制 CON")]
+    [InlineData("aux.第一段", "录制 aux.第一段")]
+    public void FreeName_CanBeSaved(string name, string expected)
+    {
+        var header = new RecordHeader { Name = name };
+        var first = RecordedScriptSaver.GetFreeName(Scripts, header, [Script()]);
+
+        RecordedScriptSaver.Save(Scripts, first, [Script()]);
+
+        Assert.Equal(expected, first);
+        Assert.Equal($"{expected}(2)", RecordedScriptSaver.GetFreeName(Scripts, header, [Script()]));
+    }
+
     /// <summary>以前的版本记下的结果里没有这一项，读出来是不知道，不当成可以分享</summary>
     [Fact]
     public void OldResult_IsUnknown()

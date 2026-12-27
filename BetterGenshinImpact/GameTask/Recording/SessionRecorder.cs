@@ -17,9 +17,9 @@ namespace BetterGenshinImpact.GameTask.Recording;
 
 /// <summary>
 /// 录制中的一次：在后台定时看画面，把状态、小地图和发生的事存下来。只看，不发任何输入，也不占用任务锁。
-/// 这里不认位置，认得慢、认错、出错都不影响录
+/// 这里不认位置，认得慢、认错、出错都不影响录。停下以后才能释放
 /// </summary>
-internal sealed class SessionRecorder
+internal sealed class SessionRecorder : IDisposable
 {
     internal static readonly string Disconnected = I18nText.Key("与游戏的连接断开了，后面的没有录到");
 
@@ -46,7 +46,7 @@ internal sealed class SessionRecorder
     /// <summary>最长录多久，免得忘了停一直占磁盘</summary>
     private static readonly TimeSpan MaxDuration = TimeSpan.FromHours(6);
 
-    /// <summary>磁盘写不进去时，内存里最多放这么多。再放下去整个程序会退出，全都保不住</summary>
+    /// <summary>磁盘写不进去时，内存里一共最多放这么多。再放下去整个程序会退出，全都保不住</summary>
     private const long MaxUnsavedBytes = 1L << 30;
 
     /// <summary>这么多秒都没读到画面才提醒</summary>
@@ -54,6 +54,7 @@ internal sealed class SessionRecorder
 
     private readonly GameRuntime _runtime;
     private readonly GameFrameObserver _observer;
+    private readonly Func<long> _getUnsavedBytes;
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -67,11 +68,13 @@ internal sealed class SessionRecorder
     /// <param name="runtime">已经连上的游戏</param>
     /// <param name="observer">看画面</param>
     /// <param name="store">存到哪里</param>
+    /// <param name="getUnsavedBytes">一共有多少字节只在内存里，连同以前录完还没写好的</param>
     /// <param name="logger">日志</param>
-    internal SessionRecorder(GameRuntime runtime, GameFrameObserver observer, SessionStore store, ILogger logger)
+    internal SessionRecorder(GameRuntime runtime, GameFrameObserver observer, SessionStore store, Func<long> getUnsavedBytes, ILogger logger)
     {
         _runtime = runtime;
         _observer = observer;
+        _getUnsavedBytes = getUnsavedBytes;
         _logger = logger;
         Store = store;
         _loop = Task.Run(RunAsync);
@@ -82,14 +85,14 @@ internal sealed class SessionRecorder
     internal double Seconds => Math.Round(_clock.Elapsed.TotalSeconds);
 
     /// <summary>正在录时出了什么问题，好了就变回 null。自己停下的原因不在这里，写在记录的结尾</summary>
-    internal string? Problem => Store.DiskProblem is not null ? DiskFull : _failingSince is { } since && Now - since >= NoFrameSeconds ? NoFrame : null;
+    internal string? Problem => Store.HasUnsaved ? DiskFull : _failingSince is { } since && Now - since >= NoFrameSeconds ? NoFrame : null;
 
     /// <summary>最近一次读到的任务文字</summary>
     internal string? Quest { get; private set; }
 
     internal void Mark(string? message) => Store.Add(new RecordEvent { T = Now, Kind = RecordEvent.Mark, Message = message });
 
-    /// <summary>记下控制口做的动作。第一版整理时还不用，以后 AI 跑图录制靠它</summary>
+    /// <summary>记下控制口刚做完的动作。整理 AI 跑图时，靠它分清哪些是有意做的，见 <see cref="AiActionLog"/></summary>
     internal void AddAction(GameAction action, bool isCompleted) =>
         Store.Add(new RecordEvent { T = Now, Kind = RecordEvent.McpAction, Action = action, Completed = isCompleted });
 
@@ -101,6 +104,8 @@ internal sealed class SessionRecorder
         await _cancellation.CancelAsync().ConfigureAwait(false);
         await _loop.ConfigureAwait(false);
     }
+
+    public void Dispose() => _cancellation.Dispose();
 
     private double Now => Math.Round(_clock.Elapsed.TotalSeconds, 2);
 
@@ -144,7 +149,7 @@ internal sealed class SessionRecorder
                 return TooLong;
             }
 
-            if (Store.MiniMaps.UnsavedBytes > MaxUnsavedBytes)
+            if (_getUnsavedBytes() > MaxUnsavedBytes)
             {
                 return OutOfMemory;
             }
@@ -208,12 +213,13 @@ internal sealed class SessionRecorder
         if (_clock.Elapsed >= _nextQuest)
         {
             _nextQuest = _clock.Elapsed + QuestInterval;
-            quest = ReadQuest(region.SrcMat);
+            quest = QuestText.Clean(QuestText.Read(region.SrcMat));
         }
 
         // 小地图一律留下，能不能用以后再判断
         sample = sample with { Enemies = CountEnemies(region.SrcMat), Quest = quest };
-        return (sample, new Mat(region.SrcMat, MapAssets.Get(region).MimiMapRect).Clone());
+        using var miniMap = new Mat(region.SrcMat, MapAssets.Get(region).MimiMapRect);
+        return (sample, miniMap.Clone());
     }
 
     /// <summary>认队伍。点开始时游戏多半在后台，所以录的时候再认；认不全就过一会儿再试</summary>
@@ -226,13 +232,6 @@ internal sealed class SessionRecorder
         {
             Store.SetParty(party);
         }
-    }
-
-    private static string? ReadQuest(Mat frame)
-    {
-        var area = new FrameArea(QuestText.Region[0], QuestText.Region[1], QuestText.Region[2], QuestText.Region[3]);
-        using var part = new Mat(frame, area.ToPixels(frame.Width, frame.Height));
-        return QuestText.Clean(ScreenTextOcr.Service.OcrResult(part).Regions.OrderBy(x => x.Rect.Center.Y).Select(x => x.Text));
     }
 
     /// <summary>敌人血条是细长的纯红色。颜色与自动战斗找敌人时相同，范围避开小地图、队伍和技能</summary>

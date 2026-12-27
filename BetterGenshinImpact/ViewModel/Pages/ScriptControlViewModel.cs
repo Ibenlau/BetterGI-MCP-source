@@ -7,7 +7,6 @@ using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.LogParse;
 using BetterGenshinImpact.GameTask.TaskProgress;
-using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.Ui;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service.Interface;
@@ -1878,7 +1877,7 @@ public partial class ScriptControlViewModel : ViewModel
         }
     }
 
-    internal void ReadScriptGroup()
+    private void ReadScriptGroup()
     {
         try
         {
@@ -2194,7 +2193,7 @@ public partial class ScriptControlViewModel : ViewModel
         }
     }
 
-    public async Task OnContinueTaskProgressAsync(string name, List<TaskProgress>? taskProgresses = null, bool isStartedByMcp = false)
+    public async Task OnContinueTaskProgressAsync(string name, List<TaskProgress>? taskProgresses = null)
     {
         if (taskProgresses == null)
         {
@@ -2217,7 +2216,6 @@ public partial class ScriptControlViewModel : ViewModel
 
         if (taskProgress != null)
         {
-            taskProgress.IsStartedByMcp = isStartedByMcp;
             if (ScriptGroups.Count == 0)
             {
                 ReadScriptGroup();
@@ -2267,7 +2265,7 @@ public partial class ScriptControlViewModel : ViewModel
             taskProgressName = names[0];
         }
 
-        await OnContinueTaskProgressAsync(taskProgressName, isStartedByMcp: CommandLineOptions.Instance.IsStartedByMcp);
+        await OnContinueTaskProgressAsync(taskProgressName);
     }
 
     [RelayCommand]

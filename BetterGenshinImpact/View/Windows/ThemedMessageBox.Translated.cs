@@ -1,5 +1,6 @@
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Interop;
 using BetterGenshinImpact.Service.I18n;
 using MessageBoxButton = System.Windows.MessageBoxButton;
 using MessageBoxResult = System.Windows.MessageBoxResult;
@@ -16,7 +17,8 @@ public partial class ThemedMessageBox
         MessageBoxButton button = MessageBoxButton.OK, MessageBoxResult defaultResult = MessageBoxResult.None)
     {
         var messageBox = new ThemedMessageBox { Title = title ?? DefaultTitle(icon) };
-        if (Application.Current?.MainWindow is { } mainWindow && mainWindow != messageBox)
+        // 已经关掉的窗口没有句柄，设成 Owner 会抛异常
+        if (Application.Current?.MainWindow is { } mainWindow && mainWindow != messageBox && new WindowInteropHelper(mainWindow).Handle != 0)
         {
             messageBox.Owner = mainWindow;
         }

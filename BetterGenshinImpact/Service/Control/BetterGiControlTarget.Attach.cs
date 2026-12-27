@@ -3,9 +3,12 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.GameTask.Runtime.Win32;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Vanara.PInvoke;
 
 namespace BetterGenshinImpact.Service.Control;
@@ -27,13 +30,13 @@ internal sealed partial class BetterGiControlTarget
     /// <summary>取得当前的运行环境。还没连上、但游戏开着时，先自动连上</summary>
     private async Task<GameRuntime> GetRuntimeAsync(CancellationToken cancellationToken)
     {
-        if (TaskContext.Instance().Runtime is { } current && IsUsable(current))
+        if (BgiHost.Runtime is { } current && IsUsable(current))
         {
             return current;
         }
 
         await AttachGameAsync(cancellationToken).ConfigureAwait(false);
-        return TaskContext.Instance().Runtime
+        return BgiHost.Runtime
                ?? throw new ControlException("game_not_attached", "与游戏的连接刚刚断开了。");
     }
 
@@ -71,7 +74,6 @@ internal sealed partial class BetterGiControlTarget
             throw new ControlException("stopped_by_user", "用户在 BetterGI 里点了“停止”，没有自动连接。要继续，请用户在 BetterGI 首页点“启动”。");
         }
 
-        // 先确认窗口在：找不到窗口时走启动流程会弹窗，或按“同时启动原神”的设置打开游戏
         var window = FindGameWindow();
         if (IsGameStarting(window))
         {
@@ -87,7 +89,11 @@ internal sealed partial class BetterGiControlTarget
         bool started;
         try
         {
-            started = await runtimeService.StartAsync(cancellationToken).ConfigureAwait(false);
+            started = await Application.Current.Dispatcher.InvokeAsync(() => AttachToAsync(runtimeService, window, cancellationToken)).Task.Unwrap().ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException && !User32.IsWindow(window))
+        {
+            throw GameExited();
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -98,6 +104,35 @@ internal sealed partial class BetterGiControlTarget
             ? new ControlAttachResult(AlreadyAttached: false)
             : throw new ControlException("attach_failed", "没有连上游戏，请用户在 BetterGI 首页点“启动”。");
     }
+
+    /// <summary>
+    /// 连上刚才看过的那个窗口，不让启动流程自己再找一遍：游戏恰好在这时退出的话，它会弹窗等人点，或按“同时启动原神”的设置又把游戏打开。
+    /// 和首页“手动选择窗口”走的是同一条路。在 UI 线程上调用
+    /// </summary>
+    private async Task<bool> AttachToAsync(GameRuntimeService runtimeService, nint window, CancellationToken cancellationToken)
+    {
+        // 用户刚点了“启动”，等那一次做完，不和它抢
+        while (runtimeService.IsStarting)
+        {
+            await Task.Delay(PollInterval, cancellationToken);
+        }
+
+        // 已经连上了，或用户又点了“停止”
+        if (runtimeService.IsRunning || runtimeService.IsStoppedManually)
+        {
+            return runtimeService.IsRunning;
+        }
+
+        // 启动流程找窗口之前还会做这一步，见 Win32RuntimeProvider.AcquireAsync
+        if (BgiHost.Config.GenshinStartConfig.AutoDisableGenshinHdrEnabled && GenshinHdrRegistryHelper.TryDisableHdr(out _))
+        {
+            logger.LogWarning("检测到原神 HDR 已开启并已自动关闭。如游戏已在运行，请重启游戏后生效。");
+        }
+
+        return runtimeService.Start(serviceProvider.GetRequiredService<Win32RuntimeProvider>().AttachTo(window));
+    }
+
+    private static ControlException GameExited() => new("game_not_running", "游戏刚刚退出了。");
 
     private static nint FindGameWindow()
     {
@@ -117,7 +152,7 @@ internal sealed partial class BetterGiControlTarget
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {
-            throw new ControlException("game_not_running", "游戏刚刚退出了。");
+            throw GameExited();
         }
         catch (Win32Exception)
         {

@@ -32,11 +32,14 @@ public partial class McpPageViewModel
             string?[] problems = Recording.Problem is { } problem ? [problem]
                 : job?.HasUnsaved == true ? [SessionRecorder.DiskFull]
                 : [job?.RecordProblem, job?.Notice];
-            return string.Join("\n", problems.OfType<string>().Select(I18nService.Instance.Translate));
+            return string.Join("\n", problems.OfType<string>().SelectMany(x => x.Split(RecordingJob.ProblemSeparator)).Select(I18nService.Instance.Translate));
         }
     }
 
     public bool HasRecordProblem => RecordProblem.Length > 0;
+
+    /// <summary>录完的还有写不进磁盘的，等腾出空间就会写好；实在腾不出来，可以选择不要了</summary>
+    public bool HasUnsavedJob => Recording.Jobs.Any(x => x.HasUnsaved);
 
     /// <summary>录过的，最近的在前</summary>
     public IReadOnlyList<RecordedSessionItem> Sessions { get; private set; } = [];
@@ -57,15 +60,18 @@ public partial class McpPageViewModel
     private void WatchRecording()
     {
         I18nService.Instance.PropertyChanged += (_, _) => RefreshSessions();
-        Recording.PropertyChanged += (_, e) =>
+        // 录制和整理都在后台线程上报。排到界面线程上再刷新，几处同时来时，后刷新的一定用的是最新的
+        Recording.PropertyChanged += (_, e) => Application.Current?.Dispatcher.BeginInvoke(() =>
         {
+            RefreshStatus();
             OnPropertyChanged(nameof(RecordProblem));
             OnPropertyChanged(nameof(HasRecordProblem));
+            OnPropertyChanged(nameof(HasUnsavedJob));
             if (e.PropertyName == nameof(RecordingService.Sessions))
             {
                 RefreshSessions();
             }
-        };
+        });
         RefreshSessions();
     }
 
@@ -87,6 +93,21 @@ public partial class McpPageViewModel
         catch (ControlException exception)
         {
             Toast.Warning(I18nService.Instance.Translate(exception.Message));
+        }
+    }
+
+    [RelayCommand]
+    private void StopOrganizing(RecordedSessionItem item) => Recording.StopOrganizing(item.Session);
+
+    [RelayCommand]
+    private async Task AbandonUnsaved()
+    {
+        var answer = await ThemedMessageBox.ShowTranslatedAsync(
+            I18nService.Instance.Translate("还没写进磁盘的是一部分小地图，丢掉后找不回来。已经认好的位置照样整理成脚本，但以后重新整理时，这一部分不能再从头认。最好先腾出磁盘空间，几秒后会自动写好。现在丢掉吗？"),
+            ThemedMessageBox.MessageBoxIcon.Question, I18nService.Instance.Translate("丢掉没写进去的"), MessageBoxButton.YesNo, MessageBoxResult.No);
+        if (answer == MessageBoxResult.Yes)
+        {
+            await Task.Run(Recording.AbandonUnsaved);
         }
     }
 

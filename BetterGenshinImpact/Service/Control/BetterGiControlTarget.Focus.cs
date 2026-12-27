@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask;
@@ -27,7 +28,7 @@ internal sealed partial class BetterGiControlTarget
 
         var window = runtime.Window;
         if (!window.RequiresForeground || window.IsForeground || !window.IsAlive
-            || !TaskContext.Instance().Config.OtherConfig.RestoreFocusOnLostEnabled
+            || !BgiHost.Config.OtherConfig.RestoreFocusOnLostEnabled
             // 正在弹窗确认权限，不去挡住它
             || UserConfirm.Instance.IsAsking)
         {
@@ -37,6 +38,7 @@ internal sealed partial class BetterGiControlTarget
         logger.LogInformation("游戏窗口不在最前面（当前是 {Name}），按设置切回游戏", SystemControl.GetActiveByProcess());
         for (var i = 0; i < FocusAttempts && !window.IsForeground && _permission.IsAllowed; i++)
         {
+            AllowActivation();
             window.Activate();
             User32.BringWindowToTop(window.Handle);
             await Task.Delay(FocusWaitMs, cancellationToken).ConfigureAwait(false);
@@ -46,6 +48,15 @@ internal sealed partial class BetterGiControlTarget
         {
             logger.LogWarning("没能把游戏切回最前面，当前是 {Name}", SystemControl.GetActiveByProcess());
         }
+    }
+
+    /// <summary>
+    /// 用户刚在别的窗口打过字、点过鼠标时，系统不让后台程序换前台窗口，而给 AI 发完消息正是这种时候。
+    /// 最后一次输入来自本进程就允许换，所以先发一个什么都不做的鼠标事件。PowerToys Run 也是这样做的
+    /// </summary>
+    private static void AllowActivation()
+    {
+        User32.SendInput(1, [new User32.INPUT { type = User32.INPUTTYPE.INPUT_MOUSE }], Marshal.SizeOf<User32.INPUT>());
     }
 
     /// <summary>
@@ -59,7 +70,7 @@ internal sealed partial class BetterGiControlTarget
             return false;
         }
 
-        if (TaskContext.Instance().Runtime is { } runtime)
+        if (BgiHost.Runtime is { } runtime)
         {
             return runtime.Kind == GameRuntimeKind.Win32Window && InputPrivilege.IsBlocked(runtime.Window.ProcessId);
         }
@@ -80,7 +91,7 @@ internal sealed partial class BetterGiControlTarget
     /// <summary>拒绝时说清是哪个窗口挡在前面，并提示可以打开自动切回</summary>
     private static string NotForegroundMessage(string what)
     {
-        var restores = TaskContext.Instance().Config.OtherConfig.RestoreFocusOnLostEnabled;
+        var restores = BgiHost.Config.OtherConfig.RestoreFocusOnLostEnabled;
         return $"游戏窗口不在最前面（当前是 {SystemControl.GetActiveByProcess()}），{what}。"
                + (restores
                    ? "已试过自动切回但没成功，请让用户点一下游戏窗口。"

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using BetterGenshinImpact.Service.Control;
 using Newtonsoft.Json.Linq;
@@ -63,6 +64,46 @@ public sealed class AiScriptBackupTests : IDisposable
         Assert.Equal(AiScriptBackups.MaxVersions + 2, Directory.GetDirectories(Backups).Length);
         // 留下的是最近的，最新一份就是上一次存的
         Assert.Contains("\"seconds\": 16", File.ReadAllText(Path.Combine(Directory.GetDirectories(Backups).Max(StringComparer.Ordinal)!, "赛道.json")));
+    }
+
+    /// <summary>所有脚本的备份加起来太大时：先清 AI 反复改的，还不够才清第一版和手动改过的，每个脚本最新的一份一直在</summary>
+    [Fact]
+    public void Finish_ShouldKeepTotalWithinLimit()
+    {
+        const int size = 100, digest = 64;
+        Directory.CreateDirectory(Scripts);
+        Replace("别的", '1', long.MaxValue);
+        Replace("别的", '2', long.MaxValue);
+        Replace("赛道", '1', long.MaxValue);
+
+        // 两个脚本的摘要，加上三份备份
+        foreach (var content in "2345")
+        {
+            Replace("赛道", content, 2 * digest + 3 * size);
+        }
+
+        Assert.Equal(["别的 1", "赛道 1", "赛道 4"], List());
+        // 摘要的算法不能变：以前存的对不上，就会当成手动改过的
+        Assert.Equal(Convert.ToHexString(SHA256.HashData([.. "赛道.json"u8, .. SHA256.HashData(Encoding.UTF8.GetBytes(new string('5', size)))])),
+            File.ReadAllText(Path.Combine(Backups, "saved.txt")));
+
+        Replace("赛道", '6', 0);
+        Assert.Equal(["别的 1", "赛道 5"], List());
+
+        void Replace(string name, char content, long max)
+        {
+            var backups = new AiScriptBackups(Scripts, max);
+            var isReplaced = backups.Keep(name) is not null;
+            File.WriteAllText(Path.Combine(Scripts, name + ".json"), new string(content, size));
+            if (isReplaced)
+            {
+                backups.Finish(name);
+            }
+        }
+
+        // 脚本名，和备份里是第几版
+        IEnumerable<string> List() => Directory.GetFiles(Path.Combine(_root, "McpScriptsBackups"), "*.json", SearchOption.AllDirectories)
+            .Order(StringComparer.Ordinal).Select(x => $"{Path.GetFileNameWithoutExtension(x)} {File.ReadAllText(x)[0]}");
     }
 
     /// <summary>脚本包整份备份，只改过里面的路线也算改过</summary>
@@ -135,6 +176,55 @@ public sealed class AiScriptBackupTests : IDisposable
 
         Assert.Equal("script_not_found", exception.Code);
         Assert.Contains("process.json", exception.Message);
+    }
+
+    /// <summary>覆盖脚本包写到一半出错：换掉的、多出来的都要还原，不能新旧混在一起</summary>
+    [Fact]
+    public void Save_ShouldRestorePackageWhenItFails()
+    {
+        Save(1, Files(Route));
+        var process = Path.Combine(Scripts, "赛道", "process.json");
+        var old = File.ReadAllText(process);
+        using (File.Open(process, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            // 路线都写好了，最后主流程换不掉
+            var files = Files(Route.Replace("2", "20"));
+            files.Paths["多的"] = Route;
+            Assert.ThrowsAny<Exception>(() => Save(2, files));
+        }
+
+        Assert.Equal(old, File.ReadAllText(process));
+        Assert.Equal(Route, File.ReadAllText(Assert.Single(Directory.GetFiles(Path.Combine(Scripts, "赛道", "paths")))));
+        Assert.Equal(["赛道"], Directory.GetFileSystemEntries(Scripts).Select(Path.GetFileName));
+
+        // 原来没有这个包的，不留半个
+        File.WriteAllText(Path.Combine(Scripts, "赛道.json"), "占着，删不掉");
+        Directory.Delete(Path.Combine(Scripts, "赛道"), true);
+        using (File.Open(Path.Combine(Scripts, "赛道.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.ThrowsAny<Exception>(() => Save(3, Files(Route)));
+        }
+
+        Assert.Equal(["赛道.json"], Directory.GetFileSystemEntries(Scripts).Select(Path.GetFileName));
+    }
+
+    /// <summary>几个客户端同时存同一个脚本：一个一个来，每次都留了备份</summary>
+    [Fact]
+    public void Save_ShouldTakeTurns()
+    {
+        const int count = 12;
+        Save(1, Files(Route));
+
+        Parallel.For(0, count, new ParallelOptions { MaxDegreeOfParallelism = count }, i => Save(2 + i, Files(Route.Replace("2", $"{20 + i}"))));
+
+        Assert.Single(Kept);
+        Assert.Equal(AiScriptBackups.MaxVersions + 1, Directory.GetDirectories(Backups).Length);
+        var (script, _, assets) = new AiScriptStore(Scripts).Load("赛道");
+        using (assets)
+        {
+            // 主流程和路线是同一次存的
+            Assert.Contains($"\"y\":{script.Steps![0].Seconds + 18}", File.ReadAllText(assets.Paths["去雪山"]));
+        }
     }
 
     /// <summary>备份不了就不覆盖</summary>

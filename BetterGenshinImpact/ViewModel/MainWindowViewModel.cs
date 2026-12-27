@@ -35,7 +35,6 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using BetterGenshinImpact.Helpers.Http;
 using BetterGenshinImpact.Service.ChildSession;
-using BetterGenshinImpact.Service.Control;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.ViewModel.Windows;
@@ -339,26 +338,12 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
         {
             e.Cancel = true;
             OnHide();
-            return;
         }
-
-        // 先拦下，关窗口的事件走完再问：程序自己退出时关窗口拦不住，也等不到问，不会卡在没人回答的弹窗上
-        if (!_isExitConfirmed && RecordingService.Instance.GetExitProblem() is not null)
+        else
         {
-            e.Cancel = true;
-            _ = Application.Current.Dispatcher.BeginInvoke(() =>
-            {
-                _isExitConfirmed = RecordingService.Instance.ConfirmExit();
-                if (_isExitConfirmed)
-                {
-                    Application.Current.MainWindow?.Close();
-                }
-            });
+            AskBeforeClosingWhileRecording(e);
         }
     }
-
-    /// <summary>用户已经同意不录完就退出</summary>
-    private bool _isExitConfirmed;
 
     [RelayCommand]
     private void OnOpenFeed()
@@ -447,6 +432,7 @@ public partial class MainWindowViewModel : ObservableObject, IViewModel
 
             // alpha 版本用户每次升级后默认切换到 V6 OCR 模型
             if (Global.Version.Contains("alpha", StringComparison.OrdinalIgnoreCase)
+                && !LabMode.IsEnabled // 隔离模式不记为已运行，每次启动都会走到这里，不能每次都改掉用户选的模型
                 && Config.OtherConfig.OcrConfig.PaddleOcrModelConfig != PaddleOcrModelConfig.V6)
             {
                 Config.OtherConfig.OcrConfig.PaddleOcrModelConfig = PaddleOcrModelConfig.V6;

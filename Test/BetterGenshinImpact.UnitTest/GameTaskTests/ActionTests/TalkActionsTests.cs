@@ -161,4 +161,62 @@ public class TalkActionsTests
         Assert.Equal([(820, 489), (820, 489)], clicks);
         Assert.Equal(["我想打听消息。"], (List<string>)outcome.Details["picked"]!);
     }
+
+    /// <summary>只有一项时，其实点上了、画面看着却没变：下一句换成别的也接着选，不能拿上一句的文字去找</summary>
+    [Fact]
+    public async Task Talk_ShouldGoOn_WhenTheOnlyOptionChangesAfterClick()
+    {
+        var game = Talking("你是谁？");
+        var clicks = 0;
+        game.State = () => clicks < 2 ? new FrameState { Scene = FrameScenes.Dialog, InteractPrompt = "选项" } : FakeActionGame.World();
+        game.KeyPressed = key =>
+        {
+            if (key == User32.VK.VK_LBUTTON && ++clicks == 1)
+            {
+                game.Texts.RemoveAt(game.Texts.Count - 1);
+                game.Texts.AddRange(Options("原来如此。"));
+            }
+        };
+
+        var outcome = await Run(game, Talk() with { Seconds = 15 });
+
+        Assert.True(outcome.Completed, outcome.Details.GetValueOrDefault("problem") as string);
+        Assert.Equal(["你是谁？", "原来如此。"], (List<string>)outcome.Details["picked"]!);
+    }
+
+    /// <summary>有选项却一直认不出来时，早点停下交给 AI，不能一遍遍认整张画面直到时间用完</summary>
+    [Fact]
+    public async Task Talk_ShouldStopWithoutClicking_WhenOptionsStayUnreadable()
+    {
+        var game = Talking();
+
+        var outcome = await Run(game, Talk() with { Seconds = 15 });
+
+        Assert.Equal(ActionStopReasons.Failed, outcome.StopReason);
+        Assert.Contains("认不出", (string)outcome.Details["problem"]!);
+        Assert.Equal(TalkActions.MaxBlankReads, game.TextAreas.Count);
+        Assert.DoesNotContain(User32.VK.VK_LBUTTON, game.Pressed);
+        Assert.Equal(TalkActions.GetAdvice(false), outcome.Details["advice"]);
+    }
+
+    [Fact]
+    public async Task Talk_ShouldPick_WhenOptionsBecomeReadableLater()
+    {
+        var game = Talking();
+        var isTalking = true;
+        game.State = () => isTalking ? new FrameState { Scene = FrameScenes.Dialog, InteractPrompt = "选项" } : FakeActionGame.World();
+        game.KeyPressed = key => isTalking &= key != User32.VK.VK_LBUTTON;
+        game.TextsRead = () =>
+        {
+            if (game.TextAreas.Count == 3)
+            {
+                game.Texts.AddRange(Options("好的。"));
+            }
+        };
+
+        var outcome = await Run(game, Talk());
+
+        Assert.True(outcome.Completed, outcome.Details.GetValueOrDefault("problem") as string);
+        Assert.Equal(["好的。"], (List<string>)outcome.Details["picked"]!);
+    }
 }

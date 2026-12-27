@@ -53,6 +53,45 @@ public sealed class GameActionExecutorTests
         Assert.Empty(Assert.Single(game.HeldWhenObserved));
     }
 
+    /// <summary>走了一段画面几乎没变，多半被挡住了，要说出来；很短的一步、连着做的不看</summary>
+    [Fact]
+    public async Task Move_ShouldReportStillView()
+    {
+        var game = new FakeActionGame();
+        var move = new GameAction { Kind = "move", Direction = "forward", Seconds = 0.5 };
+        Assert.Equal(true, (await Run(game, move)).Details["viewStill"]);
+
+        game.ThumbnailSource = () => Enumerable.Repeat((byte)(game.Pressed.Count(x => x == User32.VK.VK_W) * 40), 64 * 36).ToArray();
+        Assert.Equal(false, (await Run(game, move)).Details["viewStill"]);
+        Assert.DoesNotContain("viewStill", (await Run(game, move with { Seconds = 0.2 })).Details.Keys);
+        Assert.DoesNotContain("viewStill", (await Run(game, new GameAction { Kind = "sequence", Steps = [move] })).Details.Keys);
+    }
+
+    /// <summary>走到时间的同时才看到提示，也算因为提示停下，不能说成走完了</summary>
+    [Fact]
+    public async Task Move_ShouldReportPromptSeenAtTheEnd()
+    {
+        FakeActionGame game = null!;
+        game = new FakeActionGame
+        {
+            State = () =>
+            {
+                if (!game.Held.Contains(User32.VK.VK_W))
+                {
+                    return FakeActionGame.World(game.Pressed.Count > 0 ? "调查" : null);
+                }
+
+                Thread.Sleep(500); // 这一次看得慢，看完时已经走到时间了
+                return FakeActionGame.World("调查");
+            }
+        };
+        var outcome = await Run(game, new GameAction { Kind = "move", Direction = "forward", Seconds = 0.3, StopAtPrompt = true });
+
+        Assert.Equal("interact_prompt", outcome.StopReason);
+        Assert.False(outcome.Completed);
+        Assert.InRange((double)outcome.Details["seconds"]!, 0.25, 0.45);
+    }
+
     [Theory]
     [InlineData(true, "interact_prompt")]
     [InlineData(false, null)]
@@ -104,6 +143,26 @@ public sealed class GameActionExecutorTests
         Assert.Equal([User32.VK.VK_LBUTTON], game.HeldWhenObserved[0]);
         Assert.Empty(game.HeldWhenObserved[1]);
         Assert.InRange(game.Yaw, 7, 10);
+    }
+
+    /// <summary>瞄准到一半出错，要把弓放下；急停、失焦之后不能再按键，要如实说还在瞄准</summary>
+    [Fact]
+    public async Task AimShot_ShouldNotLeaveCharacterAiming()
+    {
+        FakeActionGame game = null!;
+        game = new FakeActionGame { State = () => game.Pressed.Contains(User32.VK.VK_LBUTTON) ? throw new InvalidOperationException("截图失败") : FakeActionGame.World() };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(game, new GameAction { Kind = "aim_shot", Seconds = 0.2 }));
+        Assert.Equal([User32.VK.VK_R, User32.VK.VK_LBUTTON, User32.VK.VK_R], game.Pressed);
+        Assert.Empty(game.Held);
+
+        game = new FakeActionGame();
+        game.KeyPressed = key => game.StopReason = key == User32.VK.VK_LBUTTON ? "focus_lost" : null;
+        var outcome = await Run(game, new GameAction { Kind = "aim_shot", Seconds = 1 });
+        Assert.Equal("focus_lost", outcome.StopReason);
+        Assert.Equal([User32.VK.VK_R, User32.VK.VK_LBUTTON], game.Pressed);
+        Assert.Empty(game.Held);
+        Assert.Equal(true, outcome.Details["aiming"]);
+        Assert.Contains("瞄准", Assert.Single(Warnings(outcome)));
     }
 
     [Fact]

@@ -20,14 +20,14 @@ namespace BetterGenshinImpact.GameTask.Recording;
 /// </summary>
 internal static class RecordedFighters
 {
-    private static readonly AsyncLocal<IReadOnlyList<string>?> Names = new();
+    private static readonly AsyncLocal<Replay?> Replays = new();
 
     /// <summary>当前流程里的战斗只用这些角色，为空时不限</summary>
-    internal static IReadOnlyList<string>? Current
-    {
-        get => Names.Value;
-        set => Names.Value = value;
-    }
+    internal static IReadOnlyList<string>? Current => Replays.Value?.Fighters;
+
+    /// <summary>从现在起，当前流程里的战斗只用这些角色。放开后不再限制，换出来的策略文件也一起删掉</summary>
+    /// <param name="fighters">录制时出手的角色，为空时不限</param>
+    internal static IDisposable Use(IReadOnlyList<string>? fighters) => Replays.Value = new Replay(fighters);
 
     /// <summary>换成只有这几个角色的策略。他们都不在队里时保持原样</summary>
     internal static async Task ApplyAsync(AutoFightParam param, CancellationToken cancellationToken) =>
@@ -52,7 +52,7 @@ internal static class RecordedFighters
     private static async Task<string> ChooseStrategyAsync(string path, Func<CancellationToken, Task<IReadOnlyList<string>?>> readParty,
         ILogger logger, CancellationToken cancellationToken)
     {
-        if (Current is not { Count: > 0 } wanted || await readParty(cancellationToken) is not { } party)
+        if (Replays.Value is not { Fighters: { Count: > 0 } wanted } replay || await readParty(cancellationToken) is not { } party)
         {
             return path;
         }
@@ -64,7 +64,7 @@ internal static class RecordedFighters
             return path;
         }
 
-        var file = Path.Combine(Path.GetTempPath(), "BetterGI-recorded-fight.txt");
+        var file = replay.GetStrategyFile();
         await File.WriteAllTextAsync(file, BuildStrategy(ReadLines(path, party), fighters), new UTF8Encoding(false), cancellationToken);
         logger.LogInformation("按录制时的打法，只用：{Names}", string.Join("、", fighters));
         return file;
@@ -112,6 +112,36 @@ internal static class RecordedFighters
         catch (Exception)
         {
             return null;
+        }
+    }
+
+    /// <summary>回放的一段。策略放在它自己的临时文件夹里，桌面分身和主程序同时回放也不会互相覆盖</summary>
+    private sealed class Replay(IReadOnlyList<string>? fighters) : IDisposable
+    {
+        private string? _folder;
+
+        /// <summary>放开后为 null：流程里另外起的、还没停下来的，拿着的是同一份，也跟着不限了</summary>
+        internal IReadOnlyList<string>? Fighters { get; private set; } = fighters;
+
+        /// <summary>文件名会显示在日志里</summary>
+        internal string GetStrategyFile() => Path.Combine(_folder ??= Directory.CreateTempSubdirectory("BetterGI-fight-").FullName, "录制时的打法.txt");
+
+        public void Dispose()
+        {
+            Fighters = null;
+            if (_folder is null)
+            {
+                return;
+            }
+
+            try
+            {
+                Directory.Delete(_folder, true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // 只有几行字，留在系统的临时文件夹里也不碍事
+            }
         }
     }
 }

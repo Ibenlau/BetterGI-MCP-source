@@ -83,6 +83,7 @@ internal static partial class ControlInput
         var request = Parse<ControlProjectRunRequest>(data);
         var given = (request.Routes is { Length: > 0 } ? 1 : 0) + (request.Script is not null ? 1 : 0) + (request.AiScript is not null ? 1 : 0);
         Require(given == 1, "routes、script、aiScript 要给一个，也只能给一个。");
+        Require(request.Routes?.Any(string.IsNullOrWhiteSpace) != true, "routes 里有空的路径。");
         Require(request.FromStep is null || (request.FromStep > 0 && request.AiScript is not null), "fromStep 应为正整数，只能和 aiScript 一起给。");
         return request;
     }
@@ -184,7 +185,7 @@ internal static partial class ControlInput
                 break;
 
             case GameActionKinds.FollowGuide:
-                action = action with { Seconds = Clamp("seconds", action.Seconds, 5, 35, notes) };
+                action = action with { Seconds = Clamp("seconds", action.Seconds, 5, 30, notes) };
                 break;
 
             case GameActionKinds.Fight:

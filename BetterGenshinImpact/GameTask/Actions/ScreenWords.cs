@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -14,6 +15,9 @@ internal static class ScreenWords
 {
     /// <summary>字母和数字的交界处，连同数量前的乘号，乘号常认成字母 x</summary>
     private static readonly Regex CountBoundary = new(@"(?<=[a-z])x?(?=\d)|(?<=\d)(?=[a-z])", RegexOptions.Compiled);
+
+    /// <summary>按钮左边的图标认成的一两个字母或数字</summary>
+    private static readonly Regex Icon = new("^[A-Za-z0-9]{1,2}(?=[^A-Za-z0-9])", RegexOptions.Compiled);
 
     /// <summary>去掉空格和标点，识别结果里常混入它们</summary>
     internal static string Compact(string text) => new(text.Normalize(NormalizationForm.FormKC).Where(char.IsLetterOrDigit).ToArray());
@@ -41,12 +45,12 @@ internal static class ScreenWords
         return CountBoundary.Replace(builder.ToString().TrimEnd(), " ");
     }
 
-    /// <summary>找出文字里的第一个词，没有时为 null</summary>
+    /// <summary>找出文字里的第一个词，没有时为 null。中文、日文的词里也会夹着字母，例如“賦LvUP”，大小写常认错，不区分</summary>
     internal static string? Find(string text, IEnumerable<string> words)
     {
         var compact = Compact(text);
         var latin = ToLatin(text);
-        return words.FirstOrDefault(word => IsLatin(word) ? ContainsLatin(latin, word) : compact.Contains(word));
+        return words.FirstOrDefault(word => IsLatin(word) ? ContainsLatin(latin, word) : compact.Contains(word, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -62,9 +66,14 @@ internal static class ScreenWords
             var actual = IsLatin(name) ? latin : compact;
             return actual == expected
                    || (expected.Length > 1 && actual.Length <= expected.Length + 2
-                                           && (IsLatin(name) ? actual.EndsWith(expected) : actual.Contains(expected)));
+                                           && (IsLatin(name) ? actual.EndsWith(expected) : actual.Contains(expected)))
+                   // “是”多一个字就成了“不是”“是否”，只许多出图标
+                   || IsExactly(text, name);
         });
     }
+
+    /// <summary>整段文字正好是这个名称，只许多出图标认成的字母。“提交订单”不算“提交”</summary>
+    internal static bool IsExactly(string text, string name) => Icon.Replace(Compact(text), string.Empty) == name;
 
     private static bool IsLatin(string word) => word.All(char.IsAscii);
 

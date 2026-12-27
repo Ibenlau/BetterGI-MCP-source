@@ -27,6 +27,7 @@ internal sealed class ActionGuard : IDisposable
     private readonly TimeSpan _timeout;
     private readonly CancellationTokenSource _stopped = new();
     private readonly CancellationTokenRegistration _disconnectRegistration;
+    private Task _cancelling = Task.CompletedTask;
     private bool _disposed;
 
     /// <param name="game">游戏输入</param>
@@ -94,6 +95,19 @@ internal sealed class ActionGuard : IDisposable
         }
     }
 
+    /// <summary>在后台按住的键里，最晚的还要多久才到时间。没有按着的为零</summary>
+    internal TimeSpan BackgroundLeft
+    {
+        get
+        {
+            lock (_lock)
+            {
+                var until = _held.Values.Max(x => x.BackgroundUntil) ?? TimeSpan.Zero;
+                return until > _clock.Elapsed ? until - _clock.Elapsed : TimeSpan.Zero;
+            }
+        }
+    }
+
     /// <summary>松开在后台按住的键</summary>
     /// <param name="key">哪一个键，不给时全部松开</param>
     internal void ReleaseBackground(User32.VK? key = null)
@@ -147,10 +161,9 @@ internal sealed class ActionGuard : IDisposable
 
             StopReason = reason;
             ReleaseHeldKeys();
+            // 不在本线程上执行动作的后续代码，看护线程才能继续工作
+            _cancelling = _stopped.CancelAsync();
         }
-
-        // 不在本线程上执行动作的后续代码，看护线程才能继续工作
-        _ = _stopped.CancelAsync();
     }
 
     public void Dispose()
@@ -167,6 +180,12 @@ internal sealed class ActionGuard : IDisposable
         }
 
         _disconnectRegistration.Dispose();
+        // 动作的后续代码可能还在别的线程上跑，跑完再释放。其中有出错的也要认领，不然会弹出“未处理的错误”
+        _cancelling.ContinueWith(task =>
+        {
+            _ = task.Exception;
+            _stopped.Dispose();
+        }, TaskScheduler.Default);
     }
 
     private void Watch()

@@ -39,7 +39,7 @@ internal sealed record GameObservation(
 /// 从当前运行环境的截图器取帧，读取状态并加工成图。只读画面，不发送任何输入，也不在遮罩上绘制。
 /// 截图器自带锁，可以和实时触发器、正在跑的任务同时取帧
 /// </summary>
-internal sealed class GameFrameObserver
+internal sealed class GameFrameObserver : IDisposable
 {
     /// <summary>单次取帧失败后的重试次数</summary>
     private const int CaptureRetries = 5;
@@ -54,6 +54,8 @@ internal sealed class GameFrameObserver
     private readonly (long Id, string Scene)[] _frameScenes = new (long, string)[RememberedFrames];
     private long _lastFrameId;
 
+    public void Dispose() => _stateReader.Dispose();
+
     /// <summary>
     /// 截取一帧或连续多帧。取不到画面时抛出 <see cref="InvalidOperationException"/>
     /// </summary>
@@ -65,6 +67,8 @@ internal sealed class GameFrameObserver
     /// <param name="frames">帧数，1 表示单张</param>
     /// <param name="duration">多帧时首尾两帧的间隔</param>
     /// <param name="cancellationToken">取消令牌</param>
+    /// <param name="small">压得小一些，见 <see cref="FrameRenderer.EncodeJpeg"/></param>
+    /// <param name="draw">在要给出去的图上再画点东西，参数是原画面和这张图</param>
     internal async Task<GameObservation> ObserveAsync(
         GameRuntime runtime,
         FrameArea area,
@@ -73,7 +77,9 @@ internal sealed class GameFrameObserver
         int maxBytes,
         int frames,
         TimeSpan duration,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool small = false,
+        Action<Mat, Mat>? draw = null)
     {
         var tiles = new List<Mat>();
         var capturedAt = new List<long>();
@@ -110,11 +116,12 @@ internal sealed class GameFrameObserver
                 }
 
                 tiles.Add(tile);
+                draw?.Invoke(last.SrcMat, tile);
             }
 
             var seconds = capturedAt.Select(x => Math.Round(Stopwatch.GetElapsedTime(capturedAt[0], x).TotalSeconds, 2)).ToList();
             using var sheet = frames == 1 ? null : FrameRenderer.RenderSheet(tiles, seconds);
-            var image = FrameRenderer.EncodeJpeg(sheet ?? tiles[0], maxBytes, out var imageSize);
+            var image = FrameRenderer.EncodeJpeg(sheet ?? tiles[0], maxBytes, out var imageSize, small);
             var state = _stateReader.Read(last!);
             var frameId = Interlocked.Increment(ref _lastFrameId);
             lock (_frameScenes)
@@ -151,6 +158,13 @@ internal sealed class GameFrameObserver
         return _stateReader.Read(region);
     }
 
+    /// <summary>截一帧，交给调用方认，不读取状态</summary>
+    internal T ReadRegion<T>(GameRuntime runtime, Func<ImageRegion, T> read)
+    {
+        using var region = ToRegion(Capture(runtime.Capture));
+        return read(region);
+    }
+
     /// <summary>截一帧，读取状态后再从同一帧里读别的内容</summary>
     internal T Read<T>(GameRuntime runtime, Func<ImageRegion, FrameState, T> read)
     {
@@ -172,12 +186,8 @@ internal sealed class GameFrameObserver
         return _stateReader.ReadYaw(region.SrcMat);
     }
 
-    /// <summary>截一帧，识别全部文字，坐标换算到 0–1000</summary>
-    internal IReadOnlyList<ScreenText> ReadTexts(GameRuntime runtime)
-    {
-        using var region = ToRegion(Capture(runtime.Capture));
-        return ReadTexts(region.SrcMat, FrameArea.Full);
-    }
+    /// <summary>截一帧，识别一块区域里的文字，坐标是在整张画面里的位置</summary>
+    internal IReadOnlyList<ScreenText> ReadTexts(GameRuntime runtime, FrameArea area) => ReadFrame(runtime, frame => ReadTexts(frame, area));
 
     /// <summary>识别画面上一块区域里的文字，坐标是在整张画面里的位置</summary>
     internal static IReadOnlyList<ScreenText> ReadTexts(Mat frame, FrameArea area)
@@ -185,7 +195,7 @@ internal sealed class GameFrameObserver
         var pixels = area.ToPixels(frame.Width, frame.Height);
         using var part = new Mat(frame, pixels);
         double width = frame.Width, height = frame.Height;
-        return ScreenTextOcr.Service.OcrResult(part).Regions
+        return ScreenTextOcr.Read(part).Regions
             .Select(x =>
             {
                 var rect = x.Rect.BoundingRect();
@@ -225,6 +235,9 @@ internal sealed class GameFrameObserver
         using var button = region.Find(ElementRecognition.Get("PageCloseWhite", region));
         return button.IsExist();
     }
+
+    /// <summary>截一帧，看左上角有没有圆形返回按钮</summary>
+    internal bool HasReturnButton(GameRuntime runtime) => ReadRegion(runtime, FrameStateReader.HasReturnButton);
 
     /// <summary>截一帧，缩成很小的灰度图，用来比较画面有没有变化</summary>
     internal byte[] ReadThumbnail(GameRuntime runtime, int width = 64, int height = 36)

@@ -1,4 +1,3 @@
-using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Helpers.DpiAwareness;
 using BetterGenshinImpact.View.Controls;
 using BetterGenshinImpact.ViewModel;
@@ -43,10 +42,6 @@ public partial class MainWindow : FluentWindow, INavigationWindow
         DataContext = ViewModel = viewModel;
 
         InitializeComponent();
-        if (LabMode.IsEnabled)
-        {
-            Title = LabMode.DisplayName;
-        }
         this.InitializeDpiAwareness();
 
         snackbarService.SetSnackbarPresenter(SnackbarPresenter);

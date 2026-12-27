@@ -2,7 +2,6 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
-using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service;
@@ -14,7 +13,7 @@ using Wpf.Ui.Violeta.Controls;
 namespace BetterGenshinImpact.ViewModel.Pages;
 
 /// <summary>
-/// “MCP”页：看状态、开关操控，拉起现有的几个窗口。接入、切号、反馈都在那些窗口里做，这里不重复
+/// “MCP”页：看状态、开关操控，拉起现有的几个窗口。接入、反馈都在那些窗口里做，这里不重复
 /// </summary>
 public partial class McpPageViewModel : ViewModel
 {
@@ -25,7 +24,6 @@ public partial class McpPageViewModel : ViewModel
         WatchRecording();
         _activity.PropertyChanged += (_, _) => RefreshStatus();
         I18nService.Instance.PropertyChanged += (_, _) => RefreshStatus();
-        Recording.PropertyChanged += (_, _) => RefreshStatus();
         Access.PropertyChanged += (_, _) => RefreshStatus();
     }
 
@@ -108,7 +106,7 @@ public partial class McpPageViewModel : ViewModel
     }
 
     /// <summary>“加强自动开门”开关所在的配置</summary>
-    public GenshinStartConfig StartConfig => TaskContext.Instance().Config.GenshinStartConfig;
+    public GenshinStartConfig StartConfig => BgiHost.Config.GenshinStartConfig;
 
     /// <summary>AI 能不能启动带命令的配置组。打开要先弹窗确认，关掉马上生效</summary>
     public bool AllowsCommands
@@ -168,7 +166,7 @@ public partial class McpPageViewModel : ViewModel
                 // 整理的进度和结果写在这一栏的标题上
                 await Task.Run(Recording.StopAsync);
             }
-            else if (TaskContext.Instance().Runtime is { } runtime)
+            else if (BgiHost.Runtime is { } runtime)
             {
                 await Recording.StartAsync(runtime, null);
             }
@@ -187,9 +185,6 @@ public partial class McpPageViewModel : ViewModel
 
     [RelayCommand]
     private void OpenSetup() => OpenEntry("Connect-AI-Client.cmd");
-
-    [RelayCommand]
-    private void OpenAccounts() => OpenEntry("Switch-Account.cmd");
 
     [RelayCommand]
     private void OpenFeedback() => ForkFeedback.Open();

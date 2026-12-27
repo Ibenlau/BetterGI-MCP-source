@@ -5,25 +5,17 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.GameTask.Observation;
 using BetterGenshinImpact.GameTask.Recording;
 
 namespace BetterGenshinImpact.GameTask.Actions;
 
 /// <summary>
-/// 跟着任务导航走：停稳、按 V、看地上的星光、转向、走一段，再停下重来。
+/// 跟着任务导航走：停稳、按 V、看地上的星光（平视看不到就从头顶往下看）、转向、走一段，再停下重来。
 /// 游戏按按下 V 那一刻的位置规划路线，边走边按得到的是上一刻的路线，所以每一段都要先停下再按
 /// </summary>
 internal sealed partial class GuideActions(IActionGame game, CameraActions camera, MovementActions movement)
 {
-    /// <summary>松开前进键后角色还会滑一下，停稳了再按 V</summary>
-    private static readonly TimeSpan StopSettle = TimeSpan.FromMilliseconds(350);
-
-    /// <summary>按下 V 后星光要一会儿才铺开</summary>
-    private static readonly TimeSpan TrailAppear = TimeSpan.FromMilliseconds(800);
-
-    /// <summary>第一次没看到时再等这么久看一次，不重按</summary>
-    private static readonly TimeSpan TrailRetry = TimeSpan.FromMilliseconds(500);
-
     /// <summary>星光偏离正前方超过这个角度才转镜头</summary>
     private const double TurnThreshold = 4;
 
@@ -36,38 +28,77 @@ internal sealed partial class GuideActions(IActionGame game, CameraActions camer
     /// <summary>一轮里最多往前走这么久，见 <see cref="GetWalkSeconds"/></summary>
     private static readonly TimeSpan LongestWalk = TimeSpan.FromSeconds(2.5);
 
-    /// <summary>连着这么多次没看到星光就交回</summary>
-    private const int MaxMisses = 2;
+    /// <summary>走一段最多十来米。离目标一下子远了这么多，就不是走出来的，是掉下去了</summary>
+    private const int FallMeters = 15;
 
     /// <summary>连着这么多次走了也没动就交回</summary>
     private const int MaxStuck = 2;
 
-    internal async Task FollowAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome)
+    /// <summary>连着这么多次朝星光转过去却看不到了，就是认错了，交回</summary>
+    private const int MaxLost = 2;
+
+    /// <summary>攀上了墙、滑翔了，或者离目标一下子远了很多：已经不在路线上</summary>
+    private const string LeftRoute = "left_route";
+
+    private const string LowHealth = "low_health";
+
+    private readonly GuideSight _sight = new(game, camera);
+
+    internal Task RunAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome) =>
+        action.LookOnly ? LookAsync(guard, outcome) : FollowAsync(action, guard, outcome);
+
+    /// <summary>只看不走：从头顶往下看一眼路线，附任务和距离</summary>
+    private async Task LookAsync(ActionGuard guard, GameActionOutcome outcome)
     {
-        var duration = action.SecondsOr(30);
+        var navigate = game.RequireKey(GIActions.QuestNavigation);
+        await _sight.TrackAsync(navigate, game.ReadQuestLines(), guard).ConfigureAwait(false);
+        var glance = await _sight.LookDownAsync(navigate, false, guard, outcome).ConfigureAwait(false);
+        outcome.Images.Add(new GameActionImage(GuideSight.Label, glance.Image));
+        outcome.Details["result"] = "looked";
+        ReportQuest(game.ReadQuestLines(), null, outcome.Details);
+        GuideSight.Report(glance, outcome.Details);
+        if (!glance.Trail.IsFound)
+        {
+            outcome.Warn("按了 V，没认出地上的星光：可能已经在任务的搜索范围里，没有在追踪的任务，或者地面太亮。先看图里有没有，再看小地图上的任务图标。");
+        }
+    }
+
+    private async Task FollowAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome)
+    {
+        var duration = action.SecondsOr(25);
         var navigate = game.RequireKey(GIActions.QuestNavigation);
         var details = outcome.Details;
         var stopwatch = Stopwatch.StartNew();
-        var linesBefore = game.ReadQuestLines();
-        var questBefore = ReadQuestTitle(linesBefore);
-        int rounds = 0, misses = 0, stuck = 0, seen = 0;
-        var distance = ReadDistance(linesBefore);
+        var lines = game.ReadQuestLines();
+        var distance = ReadDistance(lines);
+        var start = game.ReadState();
+        string? quest = null;
+        GuideGlance? glance = null;
+        int rounds = 0, stuck = 0, seen = 0, lost = 0;
         // 已经到了就不用走：例如上一次走到时刚好没认出距离
-        string result = game.ReadState().InteractPrompt is not null ? "prompt" : distance is { Meters: <= ArriveMeters } ? "arrived" : "time_up";
-        // 一轮里除了往前走还要多久：停稳、按键、转向、认字。每台电脑不一样，按走过的最慢一轮算
+        string result = start.InteractPrompt is not null ? "prompt" : distance is { Meters: <= ArriveMeters } ? "arrived" : "time_up";
+        // 一轮里除了往前走和往下看还要多久：停稳、按键、转向、认字。每台电脑不一样，按走过的最慢一轮算
         var overhead = TimeSpan.Zero;
         try
         {
+            if (result == "time_up")
+            {
+                lines = await _sight.TrackAsync(navigate, lines, guard).ConfigureAwait(false);
+                distance = ReadDistance(lines) ?? distance;
+                quest = QuestText.Clean(lines) is { } text ? QuestText.GetTitle(text) : null;
+            }
+
             // 剩下的时间不够再走一轮就不开始，不然会走到一半被打断，停在路中间。第一轮总要走
             while (result == "time_up" && (rounds == 0 || duration - stopwatch.Elapsed >= overhead + LongestWalk))
             {
                 rounds++;
                 var startedAt = stopwatch.Elapsed;
-                var walked = await FollowRoundAsync().ConfigureAwait(false);
-                overhead = TimeSpan.FromTicks(Math.Max(overhead.Ticks, (stopwatch.Elapsed - startedAt - walked).Ticks));
+                var varying = await FollowRoundAsync().ConfigureAwait(false);
+                overhead = TimeSpan.FromTicks(Math.Max(overhead.Ticks, (stopwatch.Elapsed - startedAt - varying).Ticks));
             }
 
-            distance = ReadDistance(game.ReadQuestLines());
+            // 这一次没认出来时，留着路上读到的
+            lines = game.ReadQuestLines();
         }
         catch (OperationCanceledException) when (guard.StopReason is { } reason)
         {
@@ -80,128 +111,159 @@ internal sealed partial class GuideActions(IActionGame game, CameraActions camer
             details["result"] = result;
             details["rounds"] = rounds;
             details["trailSeen"] = seen;
-            details["distanceM"] = distance?.Meters;
-            details["height"] = distance?.Height;
+            ReportQuest(lines, distance, details);
             details["seconds"] = Math.Round(stopwatch.Elapsed.TotalSeconds, 1);
         }
 
-        // 没走到要让模型接手；在 AI 脚本里也要停下，后面的对话、交互多半接不上
-        if (outcome.StopReason is null && result is "no_trail" or "stuck" or "time_up")
+        if (outcome.StopReason is not null || result is "prompt" or "arrived" or "quest_changed")
         {
-            outcome.StopReason = ActionStopReasons.GuideLost;
+            return;
+        }
+
+        // 没走到要让模型接手；在 AI 脚本里也要停下，后面的对话、交互多半接不上
+        outcome.StopReason = ActionStopReasons.GuideLost;
+        // 附一张从头顶往下看的，好决定往哪绕。血少时先脱身要紧；攀着、滑翔时按键会变成别的动作
+        if (glance is null && result != LowHealth && game.ReadState().Motion is null)
+        {
+            glance = await _sight.LookDownAsync(navigate, false, guard, outcome).ConfigureAwait(false);
+        }
+
+        if (glance is not null)
+        {
+            GuideSight.Report(glance, details);
+            outcome.Images.Add(new GameActionImage(GuideSight.Label, glance.Image));
         }
 
         return;
 
-        // 走一轮，有了结果就写进 result。返回往前走了多久
+        // 第一轮总要走完，后面的不能超出给的时间
+        bool HasTime(TimeSpan needed) => rounds == 1 || duration - stopwatch.Elapsed > needed;
+
+        // 走一轮，有了结果就写进 result。返回往下看和往前走一共花了多久
         async Task<TimeSpan> FollowRoundAsync()
         {
-            await guard.DelayAsync(StopSettle).ConfigureAwait(false);
-            await guard.PressAsync(navigate, ActionTools.TapDuration).ConfigureAwait(false);
-            await guard.DelayAsync(TrailAppear).ConfigureAwait(false);
-            var trail = await ReadTrailAsync(guard).ConfigureAwait(false);
+            // 角色已经不在上次看的地方
+            glance = null;
+            var trail = await _sight.PressAndReadAsync(navigate, false, guard).ConfigureAwait(false);
+            var looked = TimeSpan.Zero;
             if (!trail.IsFound)
             {
-                result = ++misses >= MaxMisses ? "no_trail" : result;
-                return TimeSpan.Zero;
+                var lookedFrom = stopwatch.Elapsed;
+                glance = await _sight.LookDownAsync(navigate, true, guard, outcome).ConfigureAwait(false);
+                // 俯视只看得到脚边几米，转过去平视也看到了才走
+                trail = glance.Trail.IsFound ? await _sight.PressAndReadAsync(navigate, false, guard).ConfigureAwait(false) : default;
+                looked = stopwatch.Elapsed - lookedFrom;
+                if (!trail.IsFound)
+                {
+                    result = "no_trail";
+                    return looked;
+                }
             }
 
-            misses = 0;
             seen++;
-            if (!await FaceTrailAsync(trail, guard, outcome).ConfigureAwait(false))
+            trail = await FaceTrailAsync(trail, guard).ConfigureAwait(false);
+            if (!trail.IsFound)
             {
-                result = outcome.StopReason!;
-                return TimeSpan.Zero;
+                // 可能认错了，走过去会掉下高处。不走，再按一次 V 重新看
+                result = ++lost >= MaxLost ? "no_trail" : result;
+                return looked;
             }
 
-            var walk = new GameAction { Kind = GameActionKinds.Move, Direction = "forward", Seconds = GetWalkSeconds(trail.Reach) };
-            var start = game.ReadThumbnail();
+            lost = 0;
+            var seconds = GetWalkSeconds(trail.Reach);
+            if (!HasTime(TimeSpan.FromSeconds(seconds)))
+            {
+                return looked;
+            }
+
+            var walk = new GameAction { Kind = GameActionKinds.Move, Direction = "forward", Seconds = seconds };
+            var view = game.ReadThumbnail();
             var moved = new GameActionOutcome();
             var walkedFrom = stopwatch.Elapsed;
-            await movement.MoveAsync(walk, game.ReadState(), guard, moved).ConfigureAwait(false);
-            var walked = stopwatch.Elapsed - walkedFrom;
-            if (moved.StopReason == ActionStopReasons.InteractPrompt)
-            {
-                result = "prompt";
-                return walked;
-            }
-
+            await movement.MoveAsync(walk, game.ReadState(), guard, moved, GetDanger).ConfigureAwait(false);
+            var varying = looked + stopwatch.Elapsed - walkedFrom;
+            glance = null;
             if (moved.StopReason is { } reason)
             {
-                outcome.StopReason = reason;
-                result = reason;
-                return walked;
+                result = reason == ActionStopReasons.InteractPrompt ? "prompt" : reason;
+                outcome.StopReason = reason is ActionStopReasons.InteractPrompt or LeftRoute or LowHealth ? null : reason;
+                return varying;
             }
 
             // 顶着墙走时角色在动、星光在闪，画面也会小变，所以要变得够多才算走动了
-            stuck = ActionTools.IsClimbing(start, game.ReadThumbnail()) ? 0 : stuck + 1;
-            var lines = game.ReadQuestLines();
-            distance = ReadDistance(lines) ?? distance;
+            stuck = ActionTools.IsClimbing(view, game.ReadThumbnail()) ? 0 : stuck + 1;
+            lines = game.ReadQuestLines();
+            var (last, now) = (distance, ReadDistance(lines));
+            distance = now ?? distance;
             if (stuck >= MaxStuck)
             {
                 result = "stuck";
             }
-            else if (ReadDistance(lines) is { Meters: <= ArriveMeters })
+            else if (now is { Meters: <= ArriveMeters })
             {
                 result = "arrived";
             }
-            else if (questBefore is not null && ReadQuestTitle(lines) is { } quest && !QuestText.IsSame(questBefore, quest))
+            // 原来那句还在就没变：旁边多出来的可能是走近的人的名牌
+            else if (quest is not null && QuestText.Clean(lines) is { } text && !text.Split('\n').Any(x => QuestText.IsSame(quest, x)))
             {
                 result = "quest_changed";
             }
+            else if (now is not null && last is not null && now.Value.Meters - last.Value.Meters > FallMeters)
+            {
+                result = LeftRoute;
+            }
 
-            return walked;
-        }
-    }
-
-    /// <summary>星光刚按出来可能还没铺开，没看到时等一下再看一次</summary>
-    private async Task<GuideTrail> ReadTrailAsync(ActionGuard guard)
-    {
-        var trail = game.ReadGuideTrail();
-        if (trail.IsFound)
-        {
-            return trail;
+            return varying;
         }
 
-        await guard.DelayAsync(TrailRetry).ConfigureAwait(false);
-        return game.ReadGuideTrail();
+        // 走着走着攀上墙、滑翔或血条变红，马上停。一开始血条就是红的，是模型看过之后的决定
+        string? GetDanger(FrameState state) => state.Motion is not null ? LeftRoute : state.LowHealth == true && start.LowHealth != true ? LowHealth : null;
     }
 
     /// <summary>转到星光指的方向。星光还亮着，转完不用再按 V 就能核对</summary>
-    /// <returns>能不能接着走</returns>
-    private async Task<bool> FaceTrailAsync(GuideTrail trail, ActionGuard guard, GameActionOutcome outcome)
+    /// <returns>
+    /// 转过之后看到的星光，走多久按它算：路线在侧面时横着铺得很长，转过去才看得出前面多远就要拐弯。
+    /// 转完看不到时为默认值
+    /// </returns>
+    private async Task<GuideTrail> FaceTrailAsync(GuideTrail trail, ActionGuard guard)
     {
         var turn = GetTurn(trail);
         if (Math.Abs(turn) < TurnThreshold)
         {
-            return true;
+            return trail;
         }
 
-        var turned = new GameActionOutcome();
-        await camera.LookAsync(turn, null, null, guard, turned).ConfigureAwait(false);
-        if (turned.StopReason is { } reason)
+        await camera.LookAsync(turn, null, null, guard, new GameActionOutcome()).ConfigureAwait(false);
+        var after = await _sight.ReadTrailAsync(null, false, guard).ConfigureAwait(false);
+        if (after.IsFound && GetTurn(after) is var rest && Math.Abs(rest) >= CorrectThreshold)
         {
-            outcome.StopReason = reason;
-            return false;
+            await camera.LookAsync(rest, null, null, guard, new GameActionOutcome()).ConfigureAwait(false);
         }
 
-        if (game.ReadGuideTrail() is { IsFound: true } after && GetTurn(after) is var rest && Math.Abs(rest) >= CorrectThreshold)
-        {
-            await camera.LookAsync(rest, null, null, guard, turned).ConfigureAwait(false);
-        }
-
-        return true;
+        return after;
     }
 
     private static double GetTurn(GuideTrail trail) => CameraActions.ToAngles(trail.Aim!.Value.X, trail.Aim.Value.Y).Turn;
 
-    /// <summary>星光铺得越远，前面越是直路，一次走久一点；短了多半要拐弯或快到了，少走一点再看</summary>
+    /// <summary>前面直着的一段越长，一次走得越久；短了是要拐弯或快到了，少走一点再看</summary>
     internal static double GetWalkSeconds(int reach) => reach switch
     {
         >= 500 => 2.5,
         >= 250 => 1.5,
         _ => 0.8
     };
+
+    /// <summary>现在的任务、离目标多远、在高处还是低处，免得模型再截一次小图去认</summary>
+    /// <param name="lines">任务栏的文字</param>
+    /// <param name="last">这次没认出距离时，用路上最近读到的</param>
+    /// <param name="details">结果</param>
+    private static void ReportQuest(IReadOnlyList<string> lines, (int Meters, string? Height)? last, Dictionary<string, object?> details)
+    {
+        var distance = ReadDistance(lines) ?? last;
+        details["quest"] = QuestText.Clean(lines) is { } text ? QuestText.GetTitle(text) : null;
+        details["distanceM"] = distance?.Meters;
+        details["height"] = distance?.Height;
+    }
 
     /// <summary>任务名下面那行距离，例如“高处 30m”“低处 43m”“28m”。没有时为 null</summary>
     internal static (int Meters, string? Height)? ReadDistance(IEnumerable<string> lines)
@@ -218,8 +280,6 @@ internal sealed partial class GuideActions(IActionGame game, CameraActions camer
 
         return null;
     }
-
-    private static string? ReadQuestTitle(IReadOnlyList<string> lines) => QuestText.Clean(lines) is { } quest ? QuestText.GetTitle(quest) : null;
 
     /// <summary>距离行很短，前面可能有“高处”“低处”和箭头</summary>
     [GeneratedRegex(@"^\D{0,6}(?<m>\d{1,5})(m|米)\W*$", RegexOptions.IgnoreCase)]

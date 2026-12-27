@@ -27,17 +27,21 @@ internal readonly record struct FrameArea(int Left, int Top, int Right, int Bott
     /// <summary>区域高度</summary>
     internal int SpanY => Bottom - Top;
 
+    /// <summary>左右各放宽 x、上下各放宽 y，不超出画面</summary>
+    internal FrameArea Expand(int x, int y) =>
+        new(Math.Max(0, Left - x), Math.Max(0, Top - y), Math.Min(Max, Right + x), Math.Min(Max, Bottom + y));
+
     /// <summary>边界是否有效</summary>
     internal bool IsValid => Left >= 0 && Top >= 0 && Right <= Max && Bottom <= Max
                              && SpanX >= MinSpan && SpanY >= MinSpan;
 
-    /// <summary>换算成图像上的像素矩形</summary>
+    /// <summary>换算成图像上的像素矩形，边长至少 1，不超出图像</summary>
     internal Rect ToPixels(int width, int height)
     {
-        var x = (int)Math.Round(Left * width / (double)Max);
-        var y = (int)Math.Round(Top * height / (double)Max);
-        var right = (int)Math.Round(Right * width / (double)Max);
-        var bottom = (int)Math.Round(Bottom * height / (double)Max);
-        return new Rect(x, y, Math.Max(1, right - x), Math.Max(1, bottom - y));
+        var x = Math.Clamp((int)Math.Round(Left * width / (double)Max), 0, width - 1);
+        var y = Math.Clamp((int)Math.Round(Top * height / (double)Max), 0, height - 1);
+        var right = Math.Clamp((int)Math.Round(Right * width / (double)Max), x + 1, width);
+        var bottom = Math.Clamp((int)Math.Round(Bottom * height / (double)Max), y + 1, height);
+        return new Rect(x, y, right - x, bottom - y);
     }
 }

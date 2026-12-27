@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Simulator.Extensions;
@@ -43,6 +44,9 @@ internal sealed class TaskActions(IActionGame game, IEnumerable<GiTpPosition>? t
     /// <summary>松手后还会滑一小段，等停稳再看位置</summary>
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(300);
 
+    /// <summary>同名的传送点最多列出几个</summary>
+    private const int MaxOthers = 5;
+
     private readonly CameraActions _camera = new(game);
 
     /// <summary>走到神像旁以后等多久回血、复活</summary>
@@ -75,9 +79,11 @@ internal sealed class TaskActions(IActionGame game, IEnumerable<GiTpPosition>? t
         {
             var result = await game.TeleportAsync(action.To!, guard.Token).ConfigureAwait(false);
             outcome.Details["to"] = result.To;
-            if (result.OtherMatches > 0 && action.To is not (TeleportTargets.Statue or TeleportTargets.Nearest))
+            if (result.Others.Count > 0 && action.To is not (TeleportTargets.Statue or TeleportTargets.Nearest))
             {
-                outcome.Details["otherMatches"] = result.OtherMatches;
+                // 同名的常有好几个，去的不一定是想去的那个。把名字给出来，才能换个说法指定
+                outcome.Details["otherMatches"] = result.Others.Count;
+                outcome.Details["others"] = result.Others.Take(MaxOthers).ToList();
             }
         }, guard, outcome).ConfigureAwait(false);
         if (action.To == TeleportTargets.Statue && outcome.StopReason is null)

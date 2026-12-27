@@ -217,6 +217,22 @@ internal static class ClickSafetyWords
         "corona della saggezza", "billetta", "solvente dei sogni", "elisir santificatore", "polvere dell illuminazione"
     ];
 
+    /// <summary>
+    /// 提交任务道具的界面才有的按钮，简中、繁中写法相同。整段文字正好是它才算，“提交订单”这样的不算。
+    /// 不写“放入”，强化界面的“快捷放入”也有；其他语言的写法没查实，不写，那里照常拦
+    /// </summary>
+    internal static readonly string[] Deliver = ["交付", "提交"];
+
+    /// <summary>问要不要消耗的句子里会有的词，简中、繁中。有它们的不是道具说明</summary>
+    internal static readonly string[] Prompt =
+    [
+        "是否", "确认", "确定", "消耗", "花费", "扣除", "失去", "无法", "将",
+        "確認", "確定", "花費", "無法", "將"
+    ];
+
+    /// <summary>道具类型的结尾，例如“角色与武器培养素材”“武器突破素材”。简中、繁中写法相同</summary>
+    internal const string MaterialType = "素材";
+
     /// <summary>简中、繁中、日文里按下去就会生效的按钮，它们自己不说明后果，要看整个界面。整段文字相同才算</summary>
     internal static readonly string[] ConfirmCjk =
     [
@@ -227,6 +243,9 @@ internal static class ClickSafetyWords
         // ja。“確認”“同意”与上面相同；“OK”见 ConfirmLatin
         "決定", "続ける", "はい"
     ];
+
+    /// <summary>只有一个字的按钮。图标也常被认成一个字，所以别的单个字都不当按钮的名称</summary>
+    internal static readonly string[] OneCharButtons = ["是", "否"];
 
     /// <summary>英文、法文、意大利文里按下去就会生效的按钮。写法与 <see cref="BlockedLatin"/> 相同，整段文字相同才算</summary>
     internal static readonly string[] ConfirmLatin =

@@ -60,6 +60,13 @@ internal static class UserProcess
     /// </summary>
     internal static void Open(string target)
     {
+        // 网址和路径里都不会有引号；有的话，引号后面的内容会变成 explorer 的另一个参数
+        if (target.Contains('"'))
+        {
+            throw new ArgumentException("网址或路径里不能有引号", nameof(target));
+        }
+
+        // 引号要自己加。ArgumentList 只在有空格时才加，而 explorer 按逗号拆参数，装在名字带逗号的文件夹里就打不开了
         using var process = Process.Start("explorer.exe", $"\"{target}\"");
     }
 

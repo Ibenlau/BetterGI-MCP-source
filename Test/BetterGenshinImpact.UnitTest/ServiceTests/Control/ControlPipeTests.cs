@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
@@ -7,6 +8,7 @@ using BetterGenshinImpact.GameTask.Observation;
 using BetterGenshinImpact.Service.Control;
 using BetterGenshinImpact.Service.Instance;
 using BetterGenshinImpact.UnitTest.GameTaskTests.ActionTests;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 using Vanara.PInvoke;
@@ -21,12 +23,13 @@ public sealed class ControlPipeTests : IAsyncDisposable
     private readonly string _pipeName = $"BetterGI.UnitTest.{Guid.NewGuid():N}.control";
     private readonly CancellationTokenSource _cancellation = new();
     private readonly FakeControlTarget _target = new();
+    private readonly WarningLogger _logger = new();
     private readonly Task _serverTask;
 
     public ControlPipeTests()
     {
         var handler = new ControlRequestHandler(_target, NullLogger.Instance);
-        _serverTask = new ControlPipeServer(_pipeName, handler.HandleAsync, NullLogger.Instance)
+        _serverTask = new ControlPipeServer(_pipeName, handler.HandleAsync, _logger)
             .RunAsync(_cancellation.Token);
     }
 
@@ -477,6 +480,93 @@ public sealed class ControlPipeTests : IAsyncDisposable
         await server.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    /// <summary>答复太大发不出去时，对方只看得到连接断开，日志里要写明是哪个请求</summary>
+    [Fact]
+    public async Task OversizedReply_ShouldBeLogged_AndOnlyCloseThatConnection()
+    {
+        _target.Frame = new ControlFrame { FrameId = 7, Image = new string('A', InstanceIpcProtocol.MaxPayloadLength) };
+        await using var client = await ConnectAsync();
+        await client.WriteAsync(Frame(Request("frame")));
+
+        Assert.Equal(0, await client.ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Contains("frame", Assert.Single(_logger.Warnings));
+        await using var next = await ConnectAsync();
+        Assert.True((bool)(await SendAsync(next, Request("status")))["success"]!);
+    }
+
+    /// <summary>核对图、每一步的调整说明和三份名单都到最多时，一个答复也要装得下</summary>
+    [Fact]
+    public async Task AiScriptSaved_ShouldFitInOneReply()
+    {
+        // 展开后一共 500 步，指令里的每一步都有三条说明
+        var look = JObject.Parse("""{"kind":"look","turnDeg":1,"yawDeg":-12345.678901234567,"pitchDeg":-12345.678901234567}""");
+        using var assets = new AiScriptAssets();
+        assets.Commands["转"] = new AiScriptCommand { Steps = new JArray(Enumerable.Repeat(look, 49)) };
+        var steps = Enumerable.Repeat(new GameAction { Kind = GameActionKinds.Call, Command = "转" }, 10).ToList();
+        var (_, notes) = ControlInput.CheckAiScript(new ControlAiScript { Name = "转圈", Steps = steps }, assets);
+        Assert.Equal(49 * 10 * 3, notes.Count);
+
+        var names = Enumerable.Repeat(new string('名', 40), 50).ToList();
+        var saved = new ControlAiScriptSaved("转圈", false, steps.Count, notes)
+        {
+            Commands = names,
+            Paths = names,
+            Images = names,
+            Preview = Convert.ToBase64String(new byte[BetterGiControlTarget.MaxPreviewBytes])
+        };
+        var request = InstanceIpcEnvelope.Request(ControlOperations.AiScriptSave);
+        await InstanceIpcProtocol.WriteJsonAsync(Stream.Null, InstanceIpcEnvelope.Response(request, saved), default);
+    }
+
+    /// <summary>停下时要等正在处理的请求收尾，例如抬起按键</summary>
+    [Fact]
+    public async Task Stop_ShouldWaitForRunningRequest()
+    {
+        var isCleanedUp = false;
+        await StopWhileHandlingAsync(async () =>
+        {
+            await Task.Delay(300);
+            isCleanedUp = true;
+        });
+
+        Assert.True(isCleanedUp);
+        Assert.Empty(_logger.Warnings);
+    }
+
+    /// <summary>一直不收尾的不能拖住 BetterGI 退出</summary>
+    [Fact]
+    public async Task Stop_ShouldNotWaitForeverForStuckRequest()
+    {
+        var stuck = new TaskCompletionSource();
+        await StopWhileHandlingAsync(() => stuck.Task);
+
+        Assert.Contains("还有 1 个连接", Assert.Single(_logger.Warnings));
+        stuck.SetResult();
+    }
+
+    /// <summary>另开一个控制口，正在处理请求时停下它，等它停好才返回</summary>
+    /// <param name="cleanUp">处理方知道要停以后，还要做的收尾</param>
+    private async Task StopWhileHandlingAsync(Func<Task> cleanUp)
+    {
+        var pipeName = $"BetterGI.UnitTest.{Guid.NewGuid():N}.control";
+        var started = new TaskCompletionSource();
+        using var stop = new CancellationTokenSource();
+        var server = new ControlPipeServer(pipeName, async (request, _, disconnected, _) =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.Infinite, disconnected).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await cleanUp();
+            return new ControlReply(InstanceIpcEnvelope.Response(request));
+        }, _logger).RunAsync(stop.Token);
+
+        await using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await client.ConnectAsync(5000);
+        await client.WriteAsync(Frame(Request("status")));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await stop.CancelAsync();
+        await server.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     [Fact]
     public async Task NameTakenByAnotherServer_ShouldGiveUpInsteadOfSharing()
     {
@@ -535,5 +625,25 @@ public sealed class ControlPipeTests : IAsyncDisposable
         var payload = new byte[BinaryPrimitives.ReadInt32LittleEndian(header)];
         await stream.ReadExactlyAsync(payload, timeout.Token);
         return JObject.Parse(Encoding.UTF8.GetString(payload));
+    }
+
+    /// <summary>只记下警告和错误</summary>
+    private sealed class WarningLogger : ILogger
+    {
+        private readonly ConcurrentQueue<string> _warnings = new();
+
+        internal IReadOnlyList<string> Warnings => _warnings.ToArray();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (IsEnabled(logLevel))
+            {
+                _warnings.Enqueue(formatter(state, exception));
+            }
+        }
     }
 }

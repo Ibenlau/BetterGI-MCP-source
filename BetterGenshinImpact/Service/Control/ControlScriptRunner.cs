@@ -5,11 +5,11 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
-using BetterGenshinImpact.Core.Script;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.Core.Script.Project;
 using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Job;
@@ -29,7 +29,9 @@ namespace BetterGenshinImpact.Service.Control;
 /// <param name="logger">日志</param>
 /// <param name="readRecords">读最近几天的执行记录</param>
 /// <param name="history">哪个账号跑完过哪条路线</param>
-internal sealed class ControlScriptRunner(ActionPermission permission, ILogger logger, Func<int, List<DailyExecutionRecord>> readRecords, RouteHistory history)
+/// <param name="giveUps">哪条路线在什么时候放弃过</param>
+internal sealed class ControlScriptRunner(
+    ActionPermission permission, ILogger logger, Func<int, List<DailyExecutionRecord>> readRecords, RouteHistory history, RouteGiveUps giveUps)
 {
     /// <summary>运行结果里路线的类别</summary>
     internal const string RouteKind = "pathing";
@@ -60,7 +62,7 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
     internal static ControlScriptRunner Instance => Shared.Value;
 
     /// <summary>AI 启动的任务正在停下</summary>
-    internal bool IsStopping => IsRunning && (!permission.IsAllowed || CancellationContext.Instance.IsCancellationRequested);
+    internal bool IsStopping => IsRunning && (!permission.IsAllowed || BgiHost.IsCancellationRequested);
 
     /// <summary>BetterGI 要自动重启接着跑时，多带的启动参数：是 AI 启动的，重启后也要能急停、给出结果</summary>
     internal string[] RestartArguments => _current is { Running: true, Kind: GroupKind } ? [CommandLineOptions.StartedByMcpArgument] : [];
@@ -205,6 +207,7 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
             Steps = steps,
             UnrecordedSteps = unrecorded > 0 ? unrecorded : null,
             Snaps = progress.GetSnapLabels(),
+            Notes = progress.Warning is { } warning ? [.. run.Notes ?? [], warning] : run.Notes,
             Seconds = run.Running ? null : progress.Seconds
         };
     }
@@ -240,11 +243,12 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
             records.Find(x => x.Type == project.Type && x.FolderName == project.FolderName && x.ProjectName == project.Name)).ToList();
     }
 
-    private static List<ControlRunResult> ToResults(IReadOnlyList<string> names, IReadOnlyList<ExecutionRecord?> records) =>
+    private List<ControlRunResult> ToResults(IReadOnlyList<string> names, IReadOnlyList<ExecutionRecord?> records) =>
         names.Zip(records, (name, record) => new ControlRunResult(name, record is null ? "not_run" : IsDone(record) ? "succeeded" : "failed")).ToList();
 
     /// <summary>真的做完了。官方把放弃了的路线也算成功，那样的不算</summary>
-    private static bool IsDone(ExecutionRecord? record) => record is { IsSuccessful: true, IsRouteGivenUp: false };
+    private bool IsDone(ExecutionRecord? record) =>
+        record is { IsSuccessful: true } && !(record.Type == "Pathing" && giveUps.Contains(record));
 
     /// <summary>登记一次运行并看着它，直到结束</summary>
     /// <param name="template">类别等启动时就知道的内容</param>
@@ -273,7 +277,7 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
             finished = finished with { Problem = exception.Message };
         }
 
-        finished = finished with { Cancelled = CancellationContext.Instance.IsManualStop };
+        finished = finished with { Cancelled = BgiHost.IsManualStop };
         try
         {
             finished = complete(finished);
@@ -301,7 +305,7 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
     {
         try
         {
-            CancellationContext.Instance.ManualCancel();
+            BgiHost.CancelTask();
         }
         catch (AggregateException exception)
         {
@@ -320,7 +324,8 @@ internal sealed class ControlScriptRunner(ActionPermission permission, ILogger l
             ActionPermission.Instance,
             App.GetLogger<ControlScriptRunner>(),
             ExecutionRecordStorage.GetRecentExecutionRecords,
-            new RouteHistory(Global.Absolute(@"User\McpRoutes.json")));
+            new RouteHistory(Global.Absolute(@"User\McpRoutes.json")),
+            RouteGiveUps.Instance);
     }
 
     /// <summary>

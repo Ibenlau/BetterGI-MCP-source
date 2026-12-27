@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Control;
 using BetterGenshinImpact.Service.I18n;
@@ -14,6 +15,9 @@ namespace BetterGenshinImpact.Core.Script;
 /// </summary>
 public partial class ScriptRepoUpdater
 {
+    /// <summary>用户选的仓库渠道的地址。选了“自定义”又没填时为 null</summary>
+    internal static string? GetRepoUrl(ScriptConfig scriptConfig) => ResolveRepoUrl(scriptConfig);
+
     /// <summary>
     /// 把仓库里的一个文件夹添加到用户文件夹，并记为已订阅。
     /// 先放进临时文件夹，要添加的那一刻再看用户有没有自己的路线，有就不动，也不记订阅：记了以后，官方的更新会清空它

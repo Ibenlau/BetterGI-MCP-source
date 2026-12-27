@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.Observation;
 using BetterGenshinImpact.Service.Instance;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -20,6 +21,7 @@ public sealed class ControlService(
 
     private readonly CancellationTokenSource _lifetimeCancellationTokenSource = new();
     private Task _serverTask = Task.CompletedTask;
+    private int _stopStarted;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -39,6 +41,9 @@ public sealed class ControlService(
             }
         };
 
+        // 用户换了识字模型，看画面用的那份可能就多余了。放掉要等正在读的一次读完，不占着界面线程等
+        BgiHost.Config.OtherConfig.OcrConfig.PropertyChanged += (_, _) => Task.Run(ScreenTextOcr.Unload);
+
         _serverTask = Task.Run(() => RunServerAsync(_lifetimeCancellationTokenSource.Token), CancellationToken.None);
         return Task.CompletedTask;
     }
@@ -48,7 +53,8 @@ public sealed class ControlService(
     {
         try
         {
-            var handler = new ControlRequestHandler(new BetterGiControlTarget(serviceProvider, logger), logger);
+            using var target = new BetterGiControlTarget(serviceProvider, logger);
+            var handler = new ControlRequestHandler(target, logger);
             var server = new ControlPipeServer(InstancePipeNames.ControlForCurrentUser(), handler.HandleAsync, logger);
             ControlActivity.Instance.IsReady = true;
             await server.RunAsync(cancellationToken).ConfigureAwait(false);
@@ -65,7 +71,15 @@ public sealed class ControlService(
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        if (Interlocked.Exchange(ref _stopStarted, 1) != 0)
+        {
+            return;
+        }
+
         await _lifetimeCancellationTokenSource.CancelAsync().ConfigureAwait(false);
         await Task.WhenAny(_serverTask, Task.Delay(StopTimeout, CancellationToken.None)).ConfigureAwait(false);
+        ScreenTextOcr.Unload();
+        // 先取消再释放：到时间还没收尾的连接，照样看得到已经取消
+        _lifetimeCancellationTokenSource.Dispose();
     }
 }

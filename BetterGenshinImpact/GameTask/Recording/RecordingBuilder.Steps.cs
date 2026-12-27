@@ -16,10 +16,10 @@ internal sealed partial class RecordingBuilder
 {
     private const string UnknownTeleport = "录制时在这里用地图传送了，但没认出去的是哪个传送点。请传送到下一段路线的起点，再接着跑";
 
-    private void AddTeleport(TrackPoint? landing)
+    private void AddTeleport(TrackPoint? landing, (bool IsWorld, int Start, int End) run)
     {
         // 上一次传送没认出来，还没走路就又传送了：只要到得了这一次的地方就行
-        if (!HasTrack && _steps.Count > 0 && _steps[^1] is { Kind: GameActionKinds.Handoff, Message: UnknownTeleport })
+        if (!HasTrack && _steps.Count > 0 && _steps[^1] is { Kind: GameActionKinds.Handoff, Message: UnknownTeleport } or { Kind: GameActionKinds.Teleport })
         {
             _steps.RemoveAt(_steps.Count - 1);
         }
@@ -27,10 +27,18 @@ internal sealed partial class RecordingBuilder
         if (landing is { } at && findTeleport(at, LandingRange) is { } teleport)
         {
             _teleport = teleport with { Map = at.Map };
-            return;
+        }
+        else if (FindTeleportAction(run) is { } action)
+        {
+            _steps.Add(action);
+            _last = null;
+        }
+        else
+        {
+            AddHandoff(UnknownTeleport);
         }
 
-        AddHandoff(UnknownTeleport);
+        StartSegment(run.End);
     }
 
     private void PassEvents(double until)
@@ -72,7 +80,18 @@ internal sealed partial class RecordingBuilder
         AddHandoff(string.IsNullOrWhiteSpace(mark.Message) ? "录制时在这里做了标记，需要看画面处理" : Cut(mark.Message.Trim(), 300));
     }
 
-    private void AddInteract(string? prompt)
+    /// <summary>在这个样本按了交互键</summary>
+    private void AddInteract(int at)
+    {
+        StepInto(at);
+        Flush(true);
+        AddInteract(GetPrompt(at), at);
+        _interactedAt = at;
+    }
+
+    /// <param name="prompt">提示上写的什么，没有交互时为 null</param>
+    /// <param name="at">按下时是第几个样本，不知道时为负数</param>
+    private void AddInteract(string? prompt, int at)
     {
         if (prompt is null)
         {
@@ -80,18 +99,32 @@ internal sealed partial class RecordingBuilder
         }
 
         prompt = Cut(prompt.Trim(), 30);
-        if (prompt.Length > 0)
+        var (shown, clicks) = FindSwitch(at, prompt);
+        if (shown.Length > 0)
         {
-            _steps.Add(new GameAction { Kind = GameActionKinds.WaitFor, Until = new AiScriptCondition { Prompt = prompt }, Seconds = 3, Nearby = true, OnTimeout = "continue" });
+            _steps.Add(new GameAction { Kind = GameActionKinds.WaitFor, Until = new AiScriptCondition { Prompt = Cut(shown, 30) }, Seconds = 3, Nearby = true, OnTimeout = "continue" });
+        }
+
+        if (clicks != 0)
+        {
+            _steps.Add(new GameAction { Kind = GameActionKinds.Scroll, X = 500, Y = 500, Direction = clicks > 0 ? "up" : "down", Clicks = Math.Min(30, Math.Abs(clicks)) });
         }
 
         _steps.Add(new GameAction { Kind = GameActionKinds.Interact, Prompt = prompt.Length > 0 ? prompt : null });
     }
 
-    /// <summary>选项消失的那一刻，光标在哪个选项上就是点了哪个；都不在时是按交互键选了高亮的那个</summary>
     /// <param name="gap">这段剧情</param>
     /// <param name="isInteracted">是不是前面已经交互过，例如开宝箱后接着进剧情</param>
     private void AddTalk(IReadOnlyList<RecordSample> gap, bool isInteracted)
+    {
+        var choices = GetChoices(gap);
+        // 录的时候有对话，回放时没有就是没做成，停下来，不能当作跑完了
+        _steps.Add(new GameAction { Kind = GameActionKinds.WaitFor, Until = new AiScriptCondition { Scene = FrameScenes.Dialog }, Seconds = 20, Nearby = !isInteracted });
+        _steps.Add(new GameAction { Kind = GameActionKinds.Talk, Choices = choices.Count > 0 ? choices : null });
+    }
+
+    /// <summary>这段剧情里依次选了什么。选项消失的那一刻，光标在哪个选项上就是点了哪个；都不在时是按交互键选了高亮的那个</summary>
+    private List<string> GetChoices(IReadOnlyList<RecordSample> gap)
     {
         var choices = new List<string>();
         for (var i = 0; i < gap.Count; i++)
@@ -106,20 +139,19 @@ internal sealed partial class RecordingBuilder
             var clicked = new[] { next?.Cursor, gap[i].Cursor }
                 .Select(x => x is [var left, var top] ? DialogOptions.FindAt(gap[i].Options ?? [], left, top) : null)
                 .FirstOrDefault(x => x is not null);
-            var choice = (clicked?.Text ?? gap[i].Prompt!).Trim();
+            var choice = (GetAiChoice(gap[i]) ?? clicked?.Text ?? gap[i].Prompt!).Trim();
             if (choice.Length > 0 && choices.Count < 50)
             {
                 choices.Add(Cut(choice, 60));
             }
         }
 
-        // 录的时候有对话，回放时没有就是没做成，停下来，不能当作跑完了
-        _steps.Add(new GameAction { Kind = GameActionKinds.WaitFor, Until = new AiScriptCondition { Scene = FrameScenes.Dialog }, Seconds = 20, Nearby = !isInteracted });
-        _steps.Add(new GameAction { Kind = GameActionKinds.Talk, Choices = choices.Count > 0 ? choices : null });
+        return choices;
     }
 
     /// <summary>战斗写进路线，不单独成一步：落水、倒下时，地图追踪会从传送点重走一次</summary>
-    private void AddFight()
+    /// <param name="end">打到第几个样本</param>
+    private void AddFight(int end)
     {
         _needs.Add("fight");
         if (_track.Count > 0)
@@ -127,6 +159,14 @@ internal sealed partial class RecordingBuilder
             _legs.Add([.. _track]);
             _track.Clear();
         }
+        else if (_ai.Any && !HasTrack)
+        {
+            // 没有坐标，不知道是在哪打的，只能就地打
+            Flush(false);
+            _steps.Add(new GameAction { Kind = GameActionKinds.Fight, Seconds = 30 });
+        }
+
+        StartSegment(end);
     }
 
     /// <summary>从这里开始爬到哪个样本为止，不是在爬时返回 null。几步就翻过去的矮坎不算，走路自己会翻</summary>
@@ -144,6 +184,11 @@ internal sealed partial class RecordingBuilder
     /// <summary>爬墙单独成一步：地图追踪只会把镜头转向下一个点，不一定正对着墙</summary>
     private void AddClimb(int start, int end, (bool IsWorld, int Start, int End) run)
     {
+        if (IsGivenUp(start, end))
+        {
+            return;
+        }
+
         var yaw = _samples[start..(end + 1)].FirstOrDefault(x => x.Yaw is not null)?.Yaw;
         if (yaw is null || FindTop(start, end, run) is not { } top)
         {
@@ -153,12 +198,13 @@ internal sealed partial class RecordingBuilder
             return;
         }
 
-        var approach = TakeApproach();
+        var approach = DropFailedClimb(start, yaw.Value, TakeApproach());
         Flush(true);
         _needs.Add(FrameMotions.Climb);
         Warn("路线里有攀爬，换了体型不同的角色可能爬不上去。爬不上去时会停下，爬到上面再接着跑。");
         // 录制时可能是跳着爬的，按住前进会慢一些；还要留出被挡住时横挪的时间
         _steps.Add(new GameAction { Kind = GameActionKinds.Climb, YawDeg = Math.Round(yaw.Value), Top = ToMapPoint(top), Approach = approach, Seconds = Math.Min(180, Math.Round((_samples[end].T - _samples[start].T) * 3 + 25)) });
+        _climbedTo = end;
     }
 
     /// <summary>爬到顶时在哪。爬的时候一直认不出位置的，看爬完和开始爬之前离得最近的一处，隔得太久的不算</summary>
@@ -191,7 +237,7 @@ internal sealed partial class RecordingBuilder
             return null;
         }
 
-        var points = RouteCleaner.Clean(_track[start..], ApproachTolerance, ApproachStep).Select(ToMapPoint).ToList();
+        var points = RouteCleaner.Thin(RouteCleaner.Clean(_track[start..], ApproachTolerance, ApproachStep).Select(ToMapPoint).ToList());
         _track.RemoveRange(start + 1, _track.Count - start - 1);
         return points;
     }
@@ -210,8 +256,8 @@ internal sealed partial class RecordingBuilder
         count = _legs.Count > 0 ? Math.Min(count, track.Count - 1) : count;
         // 开头还在爬到顶的地方，回放时人已经走过了一点，再去踩等于掉头
         var top = _steps[^1].Top!;
-        var points = RouteCleaner.Clean(track[..count], ApproachTolerance, ApproachStep)
-            .SkipWhile(x => x.DistanceTo(x with { X = top.X, Y = top.Y }) < ApproachStep).Select(ToMapPoint).ToList();
+        var points = RouteCleaner.Thin(RouteCleaner.Clean(track[..count], ApproachTolerance, ApproachStep)
+            .SkipWhile(x => x.DistanceTo(x with { X = top.X, Y = top.Y }) < ApproachStep).Select(ToMapPoint).ToList());
         if (points.Count > 0)
         {
             _steps[^1] = _steps[^1] with { Leave = points };
@@ -248,7 +294,21 @@ internal sealed partial class RecordingBuilder
         }
     }
 
-    private void AddHandoff(string message) => _steps.Add(new GameAction { Kind = GameActionKinds.Handoff, Message = message });
+    private void AddHandoff(string message)
+    {
+        // AI 想的时候位置反复认错，会连着交接好几次一样的，中间没有别的步骤就只留一次
+        if (!_ai.Any || _steps.Count == 0 || _steps[^1].Kind != GameActionKinds.Handoff || _steps[^1].Message != message)
+        {
+            _steps.Add(new GameAction { Kind = GameActionKinds.Handoff, Message = message });
+        }
+    }
+
+    /// <summary>位置接不上了，前面的路线到此为止</summary>
+    private void BreakTrack()
+    {
+        Flush(true);
+        AddHandoff("录制时位置在这里突然变了，没看出是怎么过去的。请到下一段路线的起点，再接着跑");
+    }
 
     private static GameAction WaitForWorld() => new() { Kind = GameActionKinds.WaitFor, Until = new AiScriptCondition { Scene = FrameScenes.World }, Seconds = 60 };
 
@@ -379,6 +439,7 @@ internal sealed partial class RecordingBuilder
             Warn($"有些地方认不出位置，看不出有没有按交互键，没有写进步骤，回放到附近要留意：{string.Join("、", _unsureInteractions.Take(10))}。");
         }
 
+        WarnActions();
         var slot = _samples.Where(x => x.Slot is not null).GroupBy(x => x.Slot).MaxBy(x => x.Count())?.Key;
         return new RecordingInfo
         {

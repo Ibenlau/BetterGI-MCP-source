@@ -1,7 +1,6 @@
 using System;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask;
-using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Windows;
 using System.Windows;
@@ -31,7 +30,7 @@ internal sealed class UserConfirm(Func<bool> isBusy, Func<string, string, Task<b
     private volatile bool _isAsking;
 
     internal static UserConfirm Instance { get; } = new(
-        () => TaskControl.TaskSemaphore.CurrentCount == 0 || RunnerContext.Instance.IsContinuousRunGroup,
+        () => BgiHost.IsTaskLockHeld || RunnerContext.Instance.IsContinuousRunGroup,
         async (title, message) => await ThemedMessageBox.ShowTranslatedAsync(message, ThemedMessageBox.MessageBoxIcon.Warning, title, MessageBoxButton.YesNo,
             MessageBoxResult.No).ConfigureAwait(false) == MessageBoxResult.Yes);
 

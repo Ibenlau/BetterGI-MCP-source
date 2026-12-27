@@ -63,6 +63,7 @@ public sealed class AiScriptInputTests : IDisposable
     [InlineData("""{"name":"a","steps":[{"kind":"repeat","times":2,"steps":[{"kind":"jump","at":3}]}]}""", "at")]
     [InlineData("""{"name":"../a","steps":[{"kind":"jump"}]}""", "文件名")]
     [InlineData("""{"name":"CON","steps":[{"kind":"jump"}]}""", "文件名")]
+    [InlineData("""{"name":"con.a","steps":[{"kind":"jump"}]}""", "文件名")]
     [InlineData("""{"format":"js","name":"a","steps":[{"kind":"jump"}]}""", "格式")]
     public void Save_ShouldRejectWhatIsNotAllowed(string json, string message)
     {
@@ -72,13 +73,21 @@ public sealed class AiScriptInputTests : IDisposable
     }
 
     [Fact]
-    public void Save_ShouldNotOfferFollowGuideOutsideLabMode()
+    public void Save_ShouldAlwaysWalkInFollowGuide()
     {
-        var error = Assert.Throws<ControlException>(() => Read("""{"name":"a","steps":[{"kind":"follow_guide"}]}"""));
+        var step = Assert.Single(Read("""{"name":"a","steps":[{"kind":"follow_guide","lookOnly":true}]}""").Script.Steps!);
 
-        Assert.Contains("只能是", error.Message);
-        Assert.DoesNotContain(GameActionKinds.FollowGuide, error.Message);
-        Assert.Equal([GameActionKinds.FollowGuide], GameActionKinds.ScriptStepsFor(true).Except(GameActionKinds.ScriptStepsFor(false)));
+        Assert.Equal((false, 60), (step.LookOnly, step.Seconds));
+    }
+
+    [Theory]
+    [InlineData("""{"routes":["a.json",null]}""")]
+    [InlineData("""{"routes":[" "]}""")]
+    public void Run_ShouldRejectEmptyRoute(string json)
+    {
+        var exception = Assert.Throws<ControlException>(() => ControlInput.ReadProjectRun(JToken.Parse(json)));
+        Assert.Equal("invalid_request", exception.Code);
+        Assert.Contains("routes", exception.Message);
     }
 
     [Fact]

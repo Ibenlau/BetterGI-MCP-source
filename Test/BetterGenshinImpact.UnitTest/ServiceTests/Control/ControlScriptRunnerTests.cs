@@ -1,12 +1,12 @@
 using System.Diagnostics;
 using BetterGenshinImpact.Core.Script.Group;
 using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.LogParse;
 using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service.Control;
 using BetterGenshinImpact.Service.Interface;
 using BetterGenshinImpact.GameTask.TaskProgress;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests.Control;
@@ -30,14 +30,16 @@ public sealed class ControlScriptRunnerTests : IDisposable
 
     private string HistoryPath => Path.Combine(_folder, "McpRoutes.json");
 
+    private RouteGiveUps GiveUps => new(Path.Combine(_folder, "McpRouteGiveUps.json"));
+
     private ControlScriptRunner CreateRunner() =>
-        new(new ActionPermission(() => false), new FakeLogger(), days => _read(days), new RouteHistory(HistoryPath));
+        new(new ActionPermission(() => false), new FakeLogger(), days => _read(days), new RouteHistory(HistoryPath), GiveUps);
 
     private static ScriptGroupProject Route(string name) => new(name, "采集", "Pathing");
 
-    private void Record(string name, bool isSuccessful, int seconds = 1, bool isGivenUp = false) => _records.Add(new ExecutionRecord
+    private void Record(string name, bool isSuccessful, int seconds = 1) => _records.Add(new ExecutionRecord
     {
-        Type = "Pathing", FolderName = "采集", ProjectName = name, IsSuccessful = isSuccessful, IsRouteGivenUp = isGivenUp, StartTime = _startedAt.AddSeconds(seconds)
+        Type = "Pathing", FolderName = "采集", ProjectName = name, IsSuccessful = isSuccessful, StartTime = _startedAt.AddSeconds(seconds)
     });
 
     private static async Task<ControlRun> Finish(ControlScriptRunner runner)
@@ -114,7 +116,11 @@ public sealed class ControlScriptRunnerTests : IDisposable
         {
             Record("a.json", true);
             Record("b.json", false);
-            Record("d.json", true, isGivenUp: true); // 官方算成功，其实放弃了
+            // 官方算成功，其实放弃了
+            Record("d.json", true);
+            _records[^1].StartTime = DateTime.Now;
+            GiveUps.Add("d.json");
+            _records[^1].EndTime = DateTime.Now;
         }), ControlScriptRunner.RouteKind, [Route("a.json"), Route("b.json"), Route("c.json"), Route("d.json")],
             ["采集/a.json", "采集/b.json", "采集/c.json", "采集/d.json"]);
 
@@ -125,14 +131,6 @@ public sealed class ControlScriptRunnerTests : IDisposable
         var saved = JObject.Parse(File.ReadAllText(HistoryPath));
         Assert.Equal("unknown", (string?)saved["last"]);
         Assert.Equal(["采集/a.json"], ((JObject)saved["accounts"]!["unknown"]!).Properties().Select(x => x.Name));
-    }
-
-    /// <summary>没有放弃过的，执行记录文件和官方的一样</summary>
-    [Fact]
-    public void Record_ShouldOnlyMentionGivingUpWhenItHappened()
-    {
-        Assert.DoesNotContain("given_up", JsonConvert.SerializeObject(new ExecutionRecord { IsSuccessful = true }));
-        Assert.True(JsonConvert.DeserializeObject<ExecutionRecord>(JsonConvert.SerializeObject(new ExecutionRecord { IsRouteGivenUp = true }))!.IsRouteGivenUp);
     }
 
     [Fact]

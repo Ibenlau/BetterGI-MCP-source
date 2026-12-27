@@ -24,15 +24,16 @@ internal sealed class ClockActions(IActionGame game)
     {
         // 只有看到时间走动又停下才算数
         outcome.Details["timeSet"] = false;
-        if (!before.Scene.IsPlaying())
+        // 还停在别的界面时，再按 Esc 打开的就不是派蒙菜单
+        if (!before.Scene.IsPlaying() && !await ReturnToWorldAsync(guard).ConfigureAwait(false))
         {
-            await ReturnToWorldAsync(guard).ConfigureAwait(false);
+            outcome.Fail("没能回到游戏主界面，时间没有改。请看画面后用 back 返回，再调一次。");
+            return;
         }
 
         await guard.PressAsync(User32.VK.VK_ESCAPE, ActionTools.TapDuration).ConfigureAwait(false);
         await game.WaitUntilAsync(() => game.ReadState().Scene == FrameScenes.Menu, TimeSpan.FromSeconds(3), guard).ConfigureAwait(false);
-        var scene = game.ReadState().Scene;
-        if (scene.IsPlaying())
+        if (game.ReadState().Scene.IsPlaying())
         {
             outcome.Fail("派蒙菜单没有打开，时间没有改。");
             return;
@@ -42,9 +43,9 @@ internal sealed class ClockActions(IActionGame game)
         {
             // 等菜单的展开动画
             await guard.DelayAsync(TimeSpan.FromMilliseconds(600)).ConfigureAwait(false);
-            if (scene != FrameScenes.Menu)
+            if (!game.HasReturnButton())
             {
-                // 没认出菜单也接着点，但不能误点到消耗资源的按钮
+                // 没认出是派蒙菜单也接着点，但不能误点到消耗资源的按钮
                 await ClickSafety.EnsureAllowedAsync(game, 26, 648, guard).ConfigureAwait(false);
             }
 

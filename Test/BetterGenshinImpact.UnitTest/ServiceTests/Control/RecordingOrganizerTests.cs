@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace BetterGenshinImpact.UnitTest.ServiceTests.Control;
 
 /// <summary>录完以后的整理：哪一步出错都不丢录下的，随时能重来</summary>
-public sealed class RecordingOrganizerTests : IDisposable
+public sealed partial class RecordingOrganizerTests : IDisposable
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(20);
 
@@ -23,7 +23,7 @@ public sealed class RecordingOrganizerTests : IDisposable
     {
         _archive = new RecordingArchive(_folder);
         _organizer = new RecordingOrganizer(_archive,
-            (_, miniMaps) => new SampleLocator(["Teyvat", "TheChasm"], _openMap, miniMaps, NullLogger.Instance),
+            (_, miniMaps, cancellation) => new SampleLocator(["Teyvat", "TheChasm"], _openMap, miniMaps, NullLogger.Instance, cancellation),
             session =>
             {
                 if (_saveError is { } error)
@@ -53,12 +53,12 @@ public sealed class RecordingOrganizerTests : IDisposable
     }
 
     /// <summary>边走边录，每次样本走 2</summary>
-    private static void Walk(SessionStore store, int count, int map = 0)
+    private static void Walk(SessionStore store, int count, int map = 0, MiniMapView view = MiniMapView.Clear)
     {
         for (var i = 0; i < count; i++)
         {
             var at = store.Count;
-            using var miniMap = FakeMap.Draw(1000 + at * 2, MiniMapView.Clear, map);
+            using var miniMap = FakeMap.Draw(1000 + at * 2, view, map);
             store.Add(new RecordSample { T = at * 0.25, Scene = FrameScenes.World, Slot = 1 }, miniMap);
         }
     }
@@ -173,7 +173,7 @@ public sealed class RecordingOrganizerTests : IDisposable
         Walk(store, 10);
         _freeSpace = 0;
         Walk(store, 30);
-        Assert.NotNull(store.DiskProblem);
+        Assert.True(store.HasUnsaved);
         End(store);
         _organizer.Show(job);
         await WaitAsync(() => job.Pending == 0);
@@ -194,24 +194,23 @@ public sealed class RecordingOrganizerTests : IDisposable
     public async Task UnattendedExit_EndsRecordingFirst()
     {
         SessionStore? active = null;
-        var exit = new RecordingExit(() => active, _organizer, () =>
+        var exit = new RecordingExit(_organizer, () =>
         {
-            var job = _organizer.Follow(active!);
             End(active!, RecordJournal.Interrupted);
-            active = null;
-            _organizer.Show(job);
+            _organizer.Show(_organizer.Following!);
             return Task.CompletedTask;
         });
         Assert.Null(exit.Problem);
         Assert.Null(await exit.EndAsync());
 
         active = Start("a");
+        _organizer.Follow(active);
         Walk(active, 40);
         Assert.Equal(RecordingExit.Recording, exit.Problem);
 
         Assert.Null(await exit.EndAsync());
 
-        Assert.Null(active);
+        Assert.Null(_organizer.Following);
         await WaitAsync(() => _organizer.Jobs.All(x => !x.IsRunning));
         Assert.Equal(40, _archive.Read("a").Samples.Count);
         Assert.Equal(RecordJournal.Interrupted, _archive.Read("a").Problem);
@@ -221,10 +220,10 @@ public sealed class RecordingOrganizerTests : IDisposable
     [Fact]
     public async Task UnattendedExit_WaitsForUnsaved()
     {
-        SessionStore? active = Start("a");
+        var active = Start("a");
         var job = _organizer.Follow(active);
         var ends = 0;
-        var exit = new RecordingExit(() => active, _organizer, () =>
+        var exit = new RecordingExit(_organizer, () =>
         {
             ends++;
             return Task.CompletedTask;
@@ -236,7 +235,6 @@ public sealed class RecordingOrganizerTests : IDisposable
         Assert.Equal(0, ends);
 
         End(active);
-        active = null;
         _organizer.Show(job);
         Assert.Equal(RecordingExit.Unsaved, exit.Problem);
         Assert.Equal(RecordingExit.Unsaved, await exit.EndAsync());
@@ -253,7 +251,7 @@ public sealed class RecordingOrganizerTests : IDisposable
     {
         using var writing = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
-        SessionStore? active = new(_archive.GetPath("a"), new RecordHeader { Format = RecordHeader.CurrentFormat, MapName = "Teyvat" },
+        SessionStore active = new(_archive.GetPath("a"), new RecordHeader { Format = RecordHeader.CurrentFormat, MapName = "Teyvat" },
             new MiniMapStore(Path.Combine(_folder, "a"), () =>
             {
                 writing.Set();
@@ -261,10 +259,9 @@ public sealed class RecordingOrganizerTests : IDisposable
                 return long.MaxValue;
             }));
         var job = _organizer.Follow(active);
-        var exit = new RecordingExit(() => active, _organizer, () =>
+        var exit = new RecordingExit(_organizer, () =>
         {
-            End(active!);
-            active = null;
+            End(active);
             _organizer.Show(job);
             return Task.CompletedTask;
         });
@@ -272,6 +269,11 @@ public sealed class RecordingOrganizerTests : IDisposable
         Assert.True(writing.Wait(Timeout));
         Assert.True(active.MiniMaps.UnsavedBytes > 0);
         Assert.False(active.HasUnsaved);
+
+        // 界面线程来问能不能退出时只看一眼，磁盘卡住了也不跟着卡
+        Assert.Equal(RecordingExit.Recording, await Task.Run(() => exit.Problem).WaitAsync(TimeSpan.FromSeconds(5)));
+        // 磁盘一直卡着，不能跟着一直等
+        Assert.Equal(RecordingExit.Unsaved, await new RecordingExit(_organizer, () => Task.CompletedTask) { FlushTime = TimeSpan.FromMilliseconds(50) }.EndAsync());
 
         var ending = Task.Run(exit.EndAsync);
         await Task.Delay(100);
@@ -295,8 +297,10 @@ public sealed class RecordingOrganizerTests : IDisposable
         store.Add(new RecordSample { T = 100, Scene = FrameScenes.Dialog }, null);
         Assert.True(store.HasUnsaved);
 
+        // 一次最多写 20 张：积着的还没写完，这时退出照样会丢，还算没存好
         _freeSpace = long.MaxValue;
         store.Add(new RecordSample { T = 101, Scene = FrameScenes.Dialog }, null);
+        Assert.True(store.HasUnsaved);
         store.Add(new RecordSample { T = 102, Scene = FrameScenes.Dialog }, null);
         Assert.False(store.HasUnsaved);
         Assert.Equal(0, store.MiniMaps.UnsavedBytes);
@@ -334,7 +338,6 @@ public sealed class RecordingOrganizerTests : IDisposable
         var job = _organizer.Follow(store);
         Walk(store, 40);
         End(store, SessionRecorder.Disconnected);
-        job.RecordProblem = store.Problem;
         _organizer.Show(job);
 
         var result = await FinishAsync(job);

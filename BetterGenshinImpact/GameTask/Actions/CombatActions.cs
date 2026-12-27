@@ -67,14 +67,37 @@ internal sealed class CombatActions(IActionGame game, CameraActions camera)
     {
         var aimKey = game.RequireKey(GIActions.SwitchAimingMode);
         var attackKey = game.RequireKey(GIActions.NormalAttack);
-        var charge = action.SecondsOr(1.8);
         using var tracker = action is { X: { } targetX, Y: { } targetY } ? camera.CreateTracker(targetX, targetY) : null;
         if (action is { X: { } x, Y: { } y })
         {
             await camera.LookAtAsync(x, y, tracker!, guard, outcome).ConfigureAwait(false);
         }
 
-        await guard.PressAsync(aimKey, ActionTools.TapDuration).ConfigureAwait(false);
+        guard.Hold(aimKey, ActionTools.TapDuration);
+        try
+        {
+            await guard.DelayAsync(ActionTools.TapDuration).ConfigureAwait(false);
+            guard.Release(aimKey);
+            await ShootAsync(tracker, attackKey, action.SecondsOr(1.8), guard, outcome).ConfigureAwait(false);
+        }
+        finally
+        {
+            // 截图失败之类的也要把弓放下。急停、失焦之后不能再按键，只能如实说
+            if (guard.StopReason is null)
+            {
+                await guard.PressAsync(aimKey, ActionTools.TapDuration).ConfigureAwait(false);
+            }
+            else
+            {
+                outcome.Details["aiming"] = true;
+                outcome.Warn("停下时角色还举着弓在瞄准，走路和转镜头都会不一样。换一次角色就会退出瞄准。");
+            }
+        }
+    }
+
+    /// <summary>已经在瞄准了：对准、蓄力、射出</summary>
+    private async Task ShootAsync(TargetTracker? tracker, User32.VK attackKey, TimeSpan charge, ActionGuard guard, GameActionOutcome outcome)
+    {
         await guard.DelayAsync(TimeSpan.FromMilliseconds(600)).ConfigureAwait(false);
         if (tracker is not null)
         {
@@ -132,6 +155,5 @@ internal sealed class CombatActions(IActionGame game, CameraActions camera)
 
         await guard.DelayAsync(TimeSpan.FromMilliseconds(700)).ConfigureAwait(false);
         outcome.Images.Add(new GameActionImage("after_shot", await game.ObserveAsync(2, guard.Token).ConfigureAwait(false)));
-        await guard.PressAsync(aimKey, ActionTools.TapDuration).ConfigureAwait(false);
     }
 }

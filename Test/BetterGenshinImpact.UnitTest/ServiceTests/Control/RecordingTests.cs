@@ -555,6 +555,19 @@ public sealed partial class RecordingTests : IDisposable
     [Fact]
     public void QuestText_DropsDistance() => Assert.Equal("去找凯瑟琳", QuestText.Clean(["去找凯瑟琳", "123m", " 45 м", "·", "I v.88", "Lv.90"]));
 
+    /// <summary>位置取自 2026-12-23 实机截图：走近的人名牌落进了任务栏那块区域，留着会被录成新阶段</summary>
+    [Fact]
+    public void QuestText_IgnoresNameplates()
+    {
+        ScreenText[] texts =
+        [
+            new("雷蒙德", 88, 270, 131, 293), new("与维多利亚对话", 41, 232, 131, 256), new("<西风骑士>", 81, 301, 138, 318),
+            new("高处 184m", 55, 258, 90, 278)
+        ];
+
+        Assert.Equal(["与维多利亚对话", "高处 184m"], QuestText.PickLines(texts));
+    }
+
     [Fact]
     public void EnemyBars_AreCountedByShape()
     {

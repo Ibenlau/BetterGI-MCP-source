@@ -64,11 +64,13 @@ internal static partial class ControlInput
     {
         var trimmed = name?.Trim() ?? string.Empty;
         Require(trimmed.Length is > 0 and <= MaxNameLength, $"名称要有 1 到 {MaxNameLength} 个字。");
-        Require(trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !trimmed.EndsWith('.') && !trimmed.StartsWith('.')
-                && !DeviceNames.Contains(trimmed),
+        Require(trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !trimmed.EndsWith('.') && !trimmed.StartsWith('.') && !IsDeviceName(trimmed),
             "名称会用作文件名，不能含 \\ / : * ? \" < > | 这些符号，不能以点开头或结尾。");
         return trimmed;
     }
+
+    /// <summary>是不是 CON、NUL 这类留给设备的名称，不能用作文件名。Windows 只看第一个点前面：CON.a 也是设备</summary>
+    internal static bool IsDeviceName(string name) => DeviceNames.Contains(name.Split('.')[0].TrimEnd());
 
     /// <summary>检查整个 AI 脚本，返回可以直接执行的内容和调整说明</summary>
     internal static (ControlAiScript Script, IReadOnlyList<string> Notes) CheckAiScript(ControlAiScript script, AiScriptAssets assets)
@@ -202,12 +204,12 @@ internal static partial class ControlInput
                 Require(step.YawDeg is not null, $"第 {id} 步：climb 要给 yawDeg，写正对着墙的方位。");
                 Require((step.Approach ?? []).Concat(step.Leave ?? []).Append(step.Top).All(x => x is null || (Enum.IsDefined(typeof(MapTypes), x.Map ?? string.Empty) && double.IsFinite(x.X) && double.IsFinite(x.Y))),
                     $"第 {id} 步：top、approach 和 leave 里的每一点都要给 map、x、y，map 只能是 {string.Join("、", Enum.GetNames<MapTypes>())}。");
-                Require(new[] { step.Approach, step.Leave }.All(x => x is null || (x.Count is > 0 and <= 100 && x.All(point => point is not null))), $"第 {id} 步：approach 和 leave 要给 1 到 100 个点。");
+                Require(new[] { step.Approach, step.Leave }.All(x => x is null || (x.Count is > 0 and <= MapPoint.MaxCount && x.All(point => point is not null))), $"第 {id} 步：approach 和 leave 要给 1 到 {MapPoint.MaxCount} 个点。");
                 return step with { YawDeg = Wrap("yawDeg", step.YawDeg, 0, 360, notes), Seconds = Clamp("seconds", step.Seconds, 3, 180, notes) };
 
             case GameActionKinds.FollowGuide:
-                // 脚本里可以一次走得比单个动作久
-                return step with { Seconds = Clamp("seconds", step.Seconds ?? 60, 5, 180, notes) };
+                // 脚本里可以一次走得比单个动作久；不留图，只看不走没有用
+                return step with { LookOnly = false, Seconds = Clamp("seconds", step.Seconds ?? 60, 5, 180, notes) };
 
             case GameActionKinds.Handoff:
                 Require(place == StepPlace.Top, $"第 {id} 步：handoff 只能写在最外层，不能放进 repeat 或指令，否则接不上后面的步骤。");

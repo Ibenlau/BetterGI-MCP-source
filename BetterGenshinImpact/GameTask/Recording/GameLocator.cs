@@ -1,14 +1,18 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
+using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.Recording;
 
 /// <summary>
-/// 录制专用的小地图定位，一张地图一个。只和地图追踪共用只读的地图图片，匹配状态各用各的：
-/// 录制时可能同时在跑路线或显示地图遮罩，共用一份会互相干扰
+/// 录制专用的小地图定位，一张地图一个。只和地图追踪共用只读的地图图片和特征，匹配状态各用各的：
+/// 录制时可能同时在跑路线、显示地图遮罩或整理上一次录的，共用一份会互相干扰。用完要释放
 /// </summary>
-internal sealed class GameLocator
+internal sealed class GameLocator : IDisposable
 {
     /// <summary>位置一下变了这么多（地图图片上的像素），要用整张地图重新确认</summary>
     private const double MaxLocalMove = 150;
@@ -23,9 +27,17 @@ internal sealed class GameLocator
 
     private const int StrictRank = 0;
 
+    private static readonly object GlobalLock = new();
+
     private readonly ISceneMap _map;
     private readonly SceneBaseMapByTemplateMatch? _template;
     private readonly Func<double, double, bool> _isLanding;
+
+    /// <summary>自己新建、自己加载的，用完放掉。和地图追踪共用的不在里面</summary>
+    private readonly List<IDisposable> _owned = [];
+
+    /// <summary>拿整张地图找过的小地图和结果。站着不动时好多样本是同一张，不用再找</summary>
+    private readonly Dictionary<double, Point2f> _searched = [];
     private bool _isJustLanded;
     private Point2f _previous;
 
@@ -38,36 +50,49 @@ internal sealed class GameLocator
     /// <param name="name">地图名称，与路线里的 map_name 相同</param>
     /// <param name="map">地图，匹配方式取用户在地图追踪里的设置</param>
     /// <param name="isLanding">某个位置是不是在传送点附近</param>
-    internal GameLocator(string name, ISceneMap map, Func<double, double, bool> isLanding)
+    /// <param name="isShared">地图图片和特征是不是和地图追踪共用。不共用的自己加载一份，释放时放掉</param>
+    internal GameLocator(string name, ISceneMap map, Func<double, double, bool> isLanding, bool isShared = true)
     {
         Name = name;
         _isLanding = isLanding;
-        _map = map;
-        if (_map is SceneBaseMapByTemplateMatch shared)
+        switch (map)
         {
-            var layers = shared.Layers;
-            EnsureLoaded(name, layers.Count);
-            var own = (SceneBaseMapByTemplateMatch)Activator.CreateInstance(shared.GetType())!;
-            own.Layers = layers;
-            _map = _template = own;
-        }
-        else
-        {
-            _map.WarmUp();
-            if (_map is SceneBaseMap sift)
-            {
-                EnsureLoaded(name, sift.Layers.Count);
-            }
+            case SceneBaseMapByTemplateMatch template:
+                _template = (SceneBaseMapByTemplateMatch)Activator.CreateInstance(template.GetType())!;
+                _owned.Add(GetPreprocessor(_template));
+                _template.Layers = isShared ? EnsureLoaded(template.Layers) : Own(BaseMapLayerByTemplateMatch.LoadLayers(template), x => [x.FineGrayMap, x.CoarseColorMatcher]);
+                _map = _template;
+                break;
+            case SceneBaseMap sift:
+                _map = new RecordingSiftMap(sift, isShared
+                    ? EnsureLoaded(sift.Layers)
+                    : Own(BaseMapLayer.LoadLayers(sift), x => [x.TrainDescriptors, .. x.SplitBlocks.SelectMany(row => row).Select(block => block?.Descriptor).OfType<Mat>()]));
+                break;
+            default:
+                map.WarmUp();
+                _map = map;
+                break;
         }
     }
 
-    /// <summary>地图文件不在时，加载不报错，只是一层都没有</summary>
-    private static void EnsureLoaded(string name, int layers)
+    /// <summary>自己加载的，记下来以后放掉</summary>
+    private List<T> Own<T>(List<T> layers, Func<T, IDisposable[]> getParts)
     {
-        if (layers == 0)
-        {
-            throw new InvalidOperationException($"地图 {name} 的文件不在。");
-        }
+        _owned.AddRange(EnsureLoaded(layers).SelectMany(getParts));
+        return layers;
+    }
+
+    /// <summary>里面有十几个 Mat。上游没有释放它，也没有公开，见 GameLocatorTests</summary>
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_miniMapPreprocessor")]
+    private static extern ref MiniMapPreprocessor GetPreprocessor(SceneBaseMapByTemplateMatch map);
+
+    /// <summary>地图文件不在时，加载不报错，只是一层都没有</summary>
+    private List<T> EnsureLoaded<T>(List<T> layers) => layers.Count > 0 ? layers : throw new InvalidOperationException($"地图 {Name} 的文件不在。");
+
+    public void Dispose()
+    {
+        _owned.ForEach(x => x.Dispose());
+        _owned.Clear();
     }
 
     /// <summary>地图名称</summary>
@@ -107,16 +132,20 @@ internal sealed class GameLocator
     }
 
     /// <summary>用整张地图认，要后一帧也对得上才算，返回后一帧的游戏坐标。不影响正在跟的位置</summary>
-    internal Point2f? LocateAnywhere(Mat miniMap, Mat next)
+    /// <param name="miniMap">小地图，彩色</param>
+    /// <param name="id">它的编号，同一张图的都一样</param>
+    /// <param name="next">后一帧的小地图</param>
+    internal Point2f? LocateAnywhere(Mat miniMap, double id, Mat next)
     {
-        return _map.ConvertImageCoordinatesToGenshinMapCoordinates(LocateNear(next, _map.GetMiniMapPosition(miniMap), StrictRank));
+        return _map.ConvertImageCoordinatesToGenshinMapCoordinates(LocateNear(next, Search(miniMap, id), StrictRank));
     }
 
     /// <summary>当前的游戏坐标，定位不到时为 null</summary>
     /// <param name="miniMap">小地图，彩色</param>
+    /// <param name="id">它的编号，同一张图的都一样</param>
     /// <param name="time">这一帧的时刻，秒</param>
     /// <param name="canSearch">跟不上时能不能拿整张地图找。画面没显示全时容易找错，不能</param>
-    internal Point2f? Locate(Mat miniMap, double time, bool canSearch)
+    internal Point2f? Locate(Mat miniMap, double id, double time, bool canSearch)
     {
         var position = LocateNear(miniMap, _previous, LooseRank);
         if (position == default)
@@ -143,10 +172,24 @@ internal sealed class GameLocator
         {
             _attempts++;
             _lastGlobal = time;
-            _candidate = _map.GetMiniMapPosition(miniMap);
+            _candidate = Search(miniMap, id);
         }
 
         return null;
+    }
+
+    /// <summary>拿整张地图找，很费处理器。几次录制同时在整理时也一张一张来，不拖慢游戏</summary>
+    private Point2f Search(Mat miniMap, double id)
+    {
+        if (!_searched.TryGetValue(id, out var position))
+        {
+            lock (GlobalLock)
+            {
+                _searched[id] = position = _map.GetMiniMapPosition(miniMap);
+            }
+        }
+
+        return position;
     }
 
     private Point2f LocateNear(Mat miniMap, Point2f near, int rank)

@@ -1,5 +1,5 @@
 > [!IMPORTANT]
-> **这是 BetterGI 的非官方修改版**，在 0.68.0 上加了供 MCP 使用的控制口，2026 年 12 月修改。改了哪些地方见 [修改说明](修改说明.md)。**下载和反馈问题请到主仓库 [BetterGI-MCP](https://github.com/Ibenlau/BetterGI-MCP)。**
+> **这是 BetterGI 的非官方修改版**，在 0.69.0 上加了供 MCP 使用的控制口，2026 年 12 月修改。改了哪些地方见 [修改说明](修改说明.md)。**下载和反馈问题请到主仓库 [BetterGI-MCP](https://github.com/Ibenlau/BetterGI-MCP)。**
 > 下面是官方的原文。下载链接、群号和反馈入口都是官方的；不要用来反馈修改版的问题。
 
 <div align="center">

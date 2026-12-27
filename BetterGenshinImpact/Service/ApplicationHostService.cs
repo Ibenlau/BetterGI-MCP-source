@@ -144,11 +144,7 @@ public class ApplicationHostService(
                         if (cmdOptions.GroupNames.Length > 0)
                         {
                             var scheduler = App.GetService<ScriptControlViewModel>();
-                            var work = scheduler?.OnStartMultiScriptTaskProgressAsync(cmdOptions.GroupNames);
-                            if (cmdOptions.IsStartedByMcp && work is not null)
-                            {
-                                ControlScriptRunner.Instance.ContinueGroup(scheduler!.ScriptGroups, work);
-                            }
+                            McpTaskProgress.Continue(scheduler, cmdOptions);
                         }
                         break;
 

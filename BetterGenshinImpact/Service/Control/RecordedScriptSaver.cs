@@ -17,6 +17,29 @@ internal static class RecordedScriptSaver
     /// <summary>分成几个脚本时，每个的名称</summary>
     internal static string GetPartName(string name, int index) => index == 0 ? name : $"{name}-{index + 1}";
 
+    /// <summary>用录制时给的名称或第一段任务起名。不覆盖已有的脚本，重名时加编号</summary>
+    /// <param name="folder">存放 AI 脚本的文件夹</param>
+    /// <param name="header">录制的开头信息</param>
+    /// <param name="scripts">按顺序跑的脚本，至少一个</param>
+    internal static string GetFreeName(string folder, RecordHeader header, IReadOnlyList<RecordedScript> scripts)
+    {
+        var name = RecordingBuilder.ToFileName(header.Name ?? scripts[0].Info.Stages?[0] ?? string.Empty);
+        if (name.Length == 0)
+        {
+            name = $"录制 {header.StartedAt:MMdd-HHmm}";
+        }
+        else if (ControlInput.IsDeviceName(name))
+        {
+            // 截短后可能正好剩下 CON 这类名称，存不下来，再整理多少次都一样
+            name = RecordingBuilder.ToFileName($"录制 {name}");
+        }
+
+        return Enumerable.Range(1, int.MaxValue).Select(x => x == 1 ? name : $"{name}({x})")
+            .First(x => Enumerable.Range(0, scripts.Count).All(i => !Exists(GetPartName(x, i))));
+
+        bool Exists(string part) => Directory.Exists(Path.Combine(folder, part)) || File.Exists(Path.Combine(folder, part + ".json"));
+    }
+
     /// <param name="folder">存放 AI 脚本的文件夹</param>
     /// <param name="name">脚本名称，不能和已有的重名</param>
     /// <param name="scripts">按顺序跑的脚本，至少一个</param>

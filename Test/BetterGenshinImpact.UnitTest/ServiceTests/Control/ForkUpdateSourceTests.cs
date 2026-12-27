@@ -1,5 +1,6 @@
 using System.Net;
 using BetterGenshinImpact.Core.Config;
+using BetterGenshinImpact.Helpers;
 using BetterGenshinImpact.Service;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests.Control;
@@ -75,6 +76,18 @@ public sealed class ForkUpdateSourceTests
     [InlineData("""{"url":"https://dl.monodock.org/bettergi-mcp/a.zip"}""")]
     [InlineData("""{"version":"最新版","url":"https://dl.monodock.org/bettergi-mcp/a.zip"}""")]
     [InlineData("""{"version":"0.68.0+mcp.20261220","url":"https://example.com/a.zip"}""")]
+    // 开头都对，但会跳出文件夹，或者多带一个参数
+    [InlineData("""{"version":"0.68.0+mcp.20261220","url":"https://dl.monodock.org/bettergi-mcp/../a.zip"}""")]
+    [InlineData("""{"version":"0.68.0+mcp.20261220","url":"https://dl.monodock.org/bettergi-mcp/%2e%2e/a.zip"}""")]
+    [InlineData("""{"version":"0.68.0+mcp.20261220","url":"https://dl.monodock.org/bettergi-mcp/..\\a.zip"}""")]
+    [InlineData("""{"version":"0.68.0+mcp.20261220","url":"https://dl.monodock.org/bettergi-mcp/a.zip\" \"C:\\a.exe"}""")]
+    [InlineData("""{"version":"0.68.0+mcp.20261220","url":"https://dl.monodock.org/bettergi-mcp/a.zip /select,C:"}""")]
+    [InlineData("""{"version":"0.68.0+mcp.20261220","url":"https://dl.monodock.org/bettergi-mcp/a.zip\n"}""")]
+    [InlineData("""{"version":"0.68.0+mcp.20261220","url":"https://dl.monodock.org/bettergi-mcp/a.zip?to=https://example.com"}""")]
+    [InlineData("""{"version":"0.68.0+mcp.20261220","url":"http://dl.monodock.org/bettergi-mcp/a.zip"}""")]
+    [InlineData("""{"version":"0.68.0+mcp.20261220","url":"https://dl.monodock.org:8443/bettergi-mcp/a.zip"}""")]
+    // 拆开写，免得公开导出的检查把它当成邮箱
+    [InlineData("""{"version":"0.68.0+mcp.20261220","url":"https://a""" + "@" + """dl.monodock.org/bettergi-mcp/a.zip"}""")]
     public async Task BadMirror_ShouldFallBackToGitHub(string? manifest)
     {
         var release = await GetAsync(manifest, GitHubRelease);
@@ -86,6 +99,13 @@ public sealed class ForkUpdateSourceTests
     public void Updater_ShouldNotBeTheOfficialOne()
     {
         Assert.NotEqual("BetterGI.update.exe", ForkUpdateSource.UpdaterName, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>网址里的引号会让后面的内容变成另一个参数，直接不打开</summary>
+    [Fact]
+    public void Browser_ShouldNotTakeExtraArguments()
+    {
+        Assert.Throws<ArgumentException>(() => UserProcess.Open(MirrorZip + "\" \"C:\\a.exe"));
     }
 
     [Fact]

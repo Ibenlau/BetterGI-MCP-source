@@ -171,7 +171,14 @@ internal sealed class FakeActionGame : IActionGame
         _staleReads = YawLag;
         Yaw = ((Yaw + dx / ActualCountsPerDegree) % 360 + 360) % 360;
         PitchCounts += dy;
+        CameraMoved?.Invoke();
     }
+
+    /// <summary>每挪一小步镜头之后，用来模拟同时有人在动鼠标</summary>
+    public Action? CameraMoved { get; set; }
+
+    /// <summary>每次读完朝向之后</summary>
+    public Action? YawRead { get; set; }
 
     /// <summary>远处的景物。不设时画面是空白的，跟踪不到任何东西</summary>
     public Mat? Scenery { get; init; }
@@ -238,7 +245,12 @@ internal sealed class FakeActionGame : IActionGame
     private int _staleReads;
     private double _staleYaw;
 
-    public double? ReadYaw() => _staleReads-- > 0 ? _staleYaw : FakeYaw ?? (IsYawReadable ? (Yaw + (CameraMoves % 2 == 0 ? YawNoise : -YawNoise) + 360) % 360 : null);
+    public double? ReadYaw()
+    {
+        double? yaw = _staleReads-- > 0 ? _staleYaw : FakeYaw ?? (IsYawReadable ? (Yaw + (CameraMoves % 2 == 0 ? YawNoise : -YawNoise) + 360) % 360 : null);
+        YawRead?.Invoke();
+        return yaw;
+    }
 
     public MapPoint? Position { get; set; }
 
@@ -247,9 +259,15 @@ internal sealed class FakeActionGame : IActionGame
     /// <summary>每次识别文字之后做什么，用来模拟这时画面变了</summary>
     public Action? TextsRead { get; set; }
 
-    public IReadOnlyList<ScreenText> ReadTexts()
+    /// <summary>每次识别的是画面上的哪一块，整张记为 null</summary>
+    public List<FrameArea?> TextAreas { get; } = [];
+
+    public IReadOnlyList<ScreenText> ReadTexts(FrameArea? area = null)
     {
-        List<ScreenText> texts = [.. Texts];
+        TextAreas.Add(area);
+        // 裁掉的地方读不到
+        var seen = area ?? FrameArea.Full;
+        List<ScreenText> texts = [.. Texts.Where(x => x.Left < seen.Right && x.Right > seen.Left && x.Top < seen.Bottom && x.Bottom > seen.Top)];
         TextsRead?.Invoke();
         return texts;
     }
@@ -262,6 +280,10 @@ internal sealed class FakeActionGame : IActionGame
     public Func<bool> CloseButton { get; set; } = () => false;
 
     public bool HasCloseButton() => CloseButton();
+
+    public Func<bool> ReturnButton { get; set; } = () => false;
+
+    public bool HasReturnButton() => ReturnButton();
 
     public byte[] ReadThumbnail() => ThumbnailSource?.Invoke() ?? Thumbnail;
 
@@ -282,7 +304,7 @@ internal sealed class FakeActionGame : IActionGame
     public async Task<TeleportResult> TeleportAsync(string to, CancellationToken cancellationToken)
     {
         await BuiltInTask(cancellationToken);
-        return new TeleportResult(to + "旁边的锚点", 3);
+        return new TeleportResult(to + "旁边的锚点", ["甲", "乙", "丙", "丁", "戊", "己"]);
     }
 
     /// <summary>跑过的路线</summary>
@@ -299,7 +321,12 @@ internal sealed class FakeActionGame : IActionGame
     /// <summary>每次读到的导航星光。默认看不到</summary>
     public Func<GuideTrail> Trail { get; set; } = () => default;
 
-    public GuideTrail ReadGuideTrail() => Trail();
+    /// <summary>镜头压到底往下看时读到的导航星光。默认看不到</summary>
+    public Func<GuideTrail> TrailFromAbove { get; set; } = () => default;
+
+    public GuideTrail ReadGuideTrail(bool fromAbove) => fromAbove ? TrailFromAbove() : Trail();
+
+    public Task<GameObservation> ObserveGuideAsync(GuideTrail trail, CancellationToken cancellationToken) => ObserveAsync(2, cancellationToken);
 
     /// <summary>每次读到的任务栏文字</summary>
     public Func<IReadOnlyList<string>> QuestLines { get; set; } = () => [];

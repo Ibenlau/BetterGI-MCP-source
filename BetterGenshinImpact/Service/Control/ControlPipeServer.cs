@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 using System.IO.Pipes;
 using System.Threading;
@@ -33,11 +34,15 @@ internal sealed class ControlPipeServer(
     /// <summary>处理请求期间，检查对方是否还连着的间隔</summary>
     private static readonly TimeSpan PeerCheckInterval = TimeSpan.FromMilliseconds(50);
 
+    /// <summary>停下时最多等各个连接收尾多久。要比 <see cref="ControlService"/> 等控制口停下的时间短，没等到时才来得及写日志</summary>
+    private static readonly TimeSpan DrainTimeout = TimeSpan.FromSeconds(1.5);
+
     /// <summary>
-    /// 持续接受连接，直到取消。控制口不可用时只记录日志，不影响 BetterGI 的其他功能
+    /// 持续接受连接，直到取消，再等已有的连接收尾。控制口不可用时只记录日志，不影响 BetterGI 的其他功能
     /// </summary>
     internal async Task RunAsync(CancellationToken cancellationToken)
     {
+        var connections = new ConcurrentDictionary<Task, byte>();
         var slots = new SemaphoreSlim(MaxConnections, MaxConnections);
         var isFirst = true;
         while (!cancellationToken.IsCancellationRequested)
@@ -52,13 +57,16 @@ internal sealed class ControlPipeServer(
                 isFirst = false;
                 await server.WaitForConnectionAsync(cancellationToken).ConfigureAwait(false);
 
-                _ = ServeAsync(server, slots, cancellationToken);
+                var connection = ServeAsync(server, slots, cancellationToken);
                 server = null;
                 slotTaken = false;
+                // 先登记，再等它结束时移掉，已经结束的也不会留在里面
+                connections.TryAdd(connection, 0);
+                _ = connection.ContinueWith(x => connections.TryRemove(x, out _), TaskScheduler.Default);
             }
             catch (OperationCanceledException)
             {
-                return;
+                break;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -80,6 +88,16 @@ internal sealed class ControlPipeServer(
                     slots.Release();
                 }
             }
+        }
+
+        try
+        {
+            // 取消以后，正在做的动作还要抬起按键、写完日志。等太久就不等了，不能拖住 BetterGI 退出
+            await Task.WhenAll(connections.Keys).WaitAsync(DrainTimeout, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            logger.LogWarning("控制口停下时还有 {Count} 个连接没有收尾，不再等它们", connections.Count);
         }
     }
 
@@ -113,14 +131,7 @@ internal sealed class ControlPipeServer(
                 var request = InstanceIpcProtocol.ReadJson(frame.Value);
                 using var disconnected = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 var handling = handleAsync(request, clientProcessId, disconnected.Token, cancellationToken);
-                while (await Task.WhenAny(handling, Task.Delay(PeerCheckInterval, CancellationToken.None)).ConfigureAwait(false) != handling)
-                {
-                    if (!disconnected.IsCancellationRequested && !InstancePipePeerInfo.IsConnected(server.SafePipeHandle))
-                    {
-                        await disconnected.CancelAsync().ConfigureAwait(false);
-                    }
-                }
-
+                await WatchPeerAsync(handling, server, disconnected).ConfigureAwait(false);
                 var reply = await handling.ConfigureAwait(false);
 
                 // 重新计时：处理得久时，读请求的计时早已到期
@@ -130,6 +141,12 @@ internal sealed class ControlPipeServer(
                 {
                     await InstanceIpcProtocol.WriteJsonAsync(server, reply.Envelope, writeTimeout.Token)
                         .ConfigureAwait(false);
+                }
+                catch (InvalidDataException exception)
+                {
+                    // 发送前就查出超长，一个字节都没有发。对方只看得到连接断开，原因要在日志里写明
+                    logger.LogWarning(exception, "控制口的答复太大，没有发出：{Operation}", request.Operation);
+                    return;
                 }
                 finally
                 {
@@ -154,6 +171,22 @@ internal sealed class ControlPipeServer(
         {
             server.Dispose();
             slots.Release();
+        }
+    }
+
+    /// <summary>
+    /// 处理请求期间看着对方还在不在，断开了就通知处理方。处理完或通知过以后返回，不抛出处理时的异常
+    /// </summary>
+    private static async Task WatchPeerAsync(Task handling, NamedPipeServerStream server, CancellationTokenSource disconnected)
+    {
+        while (!handling.IsCompleted && !disconnected.IsCancellationRequested)
+        {
+            // 处理完就醒，计时器随之释放。到时间还没处理完不算出错
+            await handling.WaitAsync(PeerCheckInterval, CancellationToken.None).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (!handling.IsCompleted && !PipeConnection.IsAlive(server.SafePipeHandle))
+            {
+                await disconnected.CancelAsync().ConfigureAwait(false);
+            }
         }
     }
 }

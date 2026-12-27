@@ -45,10 +45,22 @@ internal sealed class KeyReleaser(Action<User32.VK> down, Action<User32.VK> up, 
             }
 
             _isRetrying = true;
-            getLogger().LogWarning("按键 {Key} 没能抬起，会一直再试：{Problem}", key, problem);
+            _ = Task.Run(RetryAsync);
+            Log(x => x.LogWarning("按键 {Key} 没能抬起，会一直再试：{Problem}", key, problem));
         }
+    }
 
-        _ = Task.Run(RetryAsync);
+    /// <summary>程序退出时可能已经取不到日志。写不了就算了，不能让按键一直按着</summary>
+    private void Log(Action<ILogger> write)
+    {
+        try
+        {
+            write(getLogger());
+        }
+        catch (Exception)
+        {
+            // 抬键比日志要紧
+        }
     }
 
     private bool TryRelease(User32.VK key, out string? problem)
@@ -83,7 +95,7 @@ internal sealed class KeyReleaser(Action<User32.VK> down, Action<User32.VK> up, 
                 if (_stuck.Count == 0)
                 {
                     _isRetrying = false;
-                    getLogger().LogInformation("没抬起的按键都已抬起");
+                    Log(x => x.LogInformation("没抬起的按键都已抬起"));
                     return;
                 }
             }

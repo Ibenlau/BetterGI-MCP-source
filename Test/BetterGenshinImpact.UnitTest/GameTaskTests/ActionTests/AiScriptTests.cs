@@ -45,6 +45,22 @@ public sealed class AiScriptTests
         Assert.Empty(game.Held);
     }
 
+    /// <summary>hold 不等人，后面没有 wait 时脚本马上结束，键也跟着松开。实机上 AI 以为按满了 3 秒</summary>
+    [Theory]
+    [InlineData(0.1, true)]
+    [InlineData(0.6, false)]
+    public async Task Hold_ShouldWarnWhenScriptEndsTooEarly(double wait, bool warns)
+    {
+        var game = new FakeActionGame();
+        var progress = await RunScript(game,
+            new GameAction { Kind = "hold", Key = "jump", Seconds = wait > 0.5 ? 0.4 : 3 },
+            new GameAction { Kind = "wait", Seconds = wait });
+
+        Assert.True(progress.Completed);
+        Assert.Equal(warns, progress.Warning is not null);
+        Assert.Empty(game.Held);
+    }
+
     /// <summary>移动只抬起自己按的键，后台按住的冲刺不受影响；release 不给键时全部抬起</summary>
     [Fact]
     public async Task MoveAndRelease_ShouldOnlyTouchTheirOwnKeys()
@@ -260,16 +276,23 @@ public sealed class AiScriptTests
         Assert.Equal([User32.VK.VK_F, User32.VK.VK_F], game.Pressed);
     }
 
-    /// <summary>先打怪再交互的那一场，也要知道录制时是谁出手</summary>
+    /// <summary>先打怪再交互的那一场，也要知道录制时是谁出手。做完就放开，流程里还没停下的不再受限制</summary>
     [Fact]
     public async Task WaitFor_ShouldFightWithRecordedFighters()
     {
         IReadOnlyList<string>? fighters = null;
+        var ended = new TaskCompletionSource();
+        Task<IReadOnlyList<string>?>? later = null;
         var isCleared = false;
         var game = new FakeActionGame { State = () => isCleared ? FakeActionGame.Scene(FrameScenes.Dialog) : FakeActionGame.World("亚历山德拉") };
         game.BuiltInTask = _ =>
         {
             fighters = RecordedFighters.Current;
+            later = Task.Run(async () =>
+            {
+                await ended.Task;
+                return RecordedFighters.Current;
+            });
             isCleared = true;
             return Task.CompletedTask;
         };
@@ -278,7 +301,9 @@ public sealed class AiScriptTests
             [new GameAction { Kind = "wait_for", Until = new AiScriptCondition { Scene = FrameScenes.Dialog }, Seconds = 0.1, Nearby = true }],
             new AiScriptProgress(), new AiScriptAssets { Fighters = ["可莉"] });
 
+        ended.SetResult();
         Assert.Equal(["可莉"], fighters!);
+        Assert.Null(await later!);
     }
 
     /// <summary>停在剧情触发区外时往前走几步</summary>
@@ -316,7 +341,8 @@ public sealed class AiScriptTests
     public async Task Repeat_ShouldEndEarlyWhenConditionIsMet()
     {
         var game = new FakeActionGame();
-        game.Texts.Add(new ScreenText("挑战完成", 100, 100, 200, 120));
+        // 就在区域边上，识别时会一起读到，但不算
+        game.Texts.Add(new ScreenText("挑战完成", 310, 300, 390, 320));
         var presses = 0;
         game.KeyPressed = _ =>
         {
@@ -337,6 +363,8 @@ public sealed class AiScriptTests
         Assert.Equal(3, presses);
         Assert.Equal(["1#1.1", "1#2.1", "1#3.1", "1"], steps.Select(x => (string)x["step"]!));
         Assert.Equal(true, steps[^1]["untilMet"]);
+        // 等待时会反复识字，不能每次都认整张画面
+        Assert.Equal([new FrameArea(300, 210, 700, 390)], game.TextAreas.Distinct().Select(x => x!.Value));
     }
 
     /// <summary>按文字选选项，回到大世界才算完。有好几项却没说选哪项时停下，一项都不点</summary>

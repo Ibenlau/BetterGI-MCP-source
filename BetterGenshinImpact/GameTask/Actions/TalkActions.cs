@@ -38,6 +38,9 @@ internal sealed class TalkActions(IActionGame game, UiActions ui)
     /// <summary>点了没反应时，同一项最多再点几次</summary>
     private const int MaxRetries = 2;
 
+    /// <summary>有选项却连着这么多次一项都没认出来就停下。每次都要认整张画面，画面不动时再认也一样</summary>
+    internal const int MaxBlankReads = 10;
+
     internal async Task TalkAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome)
     {
         var pending = (action.Choices ?? []).ToList();
@@ -46,7 +49,7 @@ internal sealed class TalkActions(IActionGame game, UiActions ui)
         outcome.Details["picked"] = picked;
         var clock = Stopwatch.StartNew();
         TimeSpan? menuSince = null;
-        var playing = 0;
+        int playing = 0, blanks = 0;
         while (clock.Elapsed < action.SecondsOr(DefaultSeconds))
         {
             var state = game.ReadState();
@@ -66,10 +69,12 @@ internal sealed class TalkActions(IActionGame game, UiActions ui)
 
             if (state.Scene != FrameScenes.Dialog)
             {
+                blanks = 0;
                 await guard.DelayAsync(PollInterval).ConfigureAwait(false);
             }
             else if (state.InteractPrompt is null)
             {
+                blanks = 0;
                 await guard.PressAsync(game.RequireKey(GIActions.PickUpOrInteract), ActionTools.TapDuration).ConfigureAwait(false);
                 await guard.DelayAsync(LineInterval).ConfigureAwait(false);
             }
@@ -77,7 +82,16 @@ internal sealed class TalkActions(IActionGame game, UiActions ui)
             {
                 // 选项是一条条滑进来的，等它们停稳
                 await guard.DelayAsync(PollInterval).ConfigureAwait(false);
-                if (!await ChooseAsync(pending, picked, retries, guard, outcome).ConfigureAwait(false))
+                var options = DialogOptions.Find(game.ReadTexts());
+                blanks = options.Count == 0 ? blanks + 1 : 0;
+                if (blanks >= MaxBlankReads)
+                {
+                    AddAdvice(outcome);
+                    outcome.Fail("画面上有选项，但一直认不出上面的文字，已停下，一项都没有点。");
+                    return;
+                }
+
+                if (options.Count > 0 && !await ChooseAsync(options, pending, picked, retries, guard, outcome).ConfigureAwait(false))
                 {
                     return;
                 }
@@ -88,14 +102,9 @@ internal sealed class TalkActions(IActionGame game, UiActions ui)
     }
 
     /// <summary>选了一项为 true；选项里没有要选的、或分不清是哪一项时停下，返回 false</summary>
-    private async Task<bool> ChooseAsync(List<string> pending, List<string> picked, StrongBox<int> retries, ActionGuard guard, GameActionOutcome outcome)
+    private async Task<bool> ChooseAsync(IReadOnlyList<ScreenText> options, List<string> pending, List<string> picked, StrongBox<int> retries,
+        ActionGuard guard, GameActionOutcome outcome)
     {
-        var options = DialogOptions.Find(game.ReadTexts());
-        if (options.Count == 0)
-        {
-            return true;
-        }
-
         var (index, found) = FindChoice(pending, options);
         ScreenText option;
         if (found is { } match)
@@ -114,8 +123,7 @@ internal sealed class TalkActions(IActionGame game, UiActions ui)
             // 猜错了可能走进别的剧情分支，还会接着跑后面的步骤，所以停下交给 AI，由它看过画面再定
             var shown = string.Join("、", options.Select(x => $"“{x.Text}”"));
             outcome.Details[OptionsKey] = options.Select(x => x.Text).ToList();
-            outcome.Details["attended"] = game.IsAttended;
-            outcome.Details["advice"] = GetAdvice(game.IsAttended);
+            AddAdvice(outcome);
             outcome.Fail(index >= 0
                 ? $"选项里有不止一项像要选的“{pending[index]}”（{shown}），分不清是哪一项，已停下，一项都没有点。"
                 : pending.Count > 0
@@ -136,7 +144,11 @@ internal sealed class TalkActions(IActionGame game, UiActions ui)
         if (click.Details.GetValueOrDefault("changed") is false && retries.Value < MaxRetries)
         {
             retries.Value++;
-            pending.Insert(0, option.Text);
+            // 只有一项、没安排要选的，不塞进去：这一下要是其实点上了，会以为下一句里找不到它而停下。选项还在时，下一轮照样会点
+            if (found is not null)
+            {
+                pending.Insert(0, option.Text);
+            }
         }
         else
         {
@@ -144,6 +156,12 @@ internal sealed class TalkActions(IActionGame game, UiActions ui)
         }
 
         return true;
+    }
+
+    private void AddAdvice(GameActionOutcome outcome)
+    {
+        outcome.Details["attended"] = game.IsAttended;
+        outcome.Details["advice"] = GetAdvice(game.IsAttended);
     }
 
     /// <summary>停在选项上时告诉 AI 接着怎么做。能不能问用户由有人值守的开关决定</summary>

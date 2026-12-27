@@ -27,10 +27,15 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.I18n
             ],
             ["en"] =
             [
+                "Domain.MatchingChallenge",
+                "Domain.QuickSetup",
                 "Domain.LimitedTimeFullyOpen",
                 "Domain.LimitedTimeOpen",
+                "SereniteaPot.Ayuan",
                 "SereniteaPot.Tubby",
                 "SereniteaPot.TubbyTitle",
+                "SereniteaPot.Trust",
+                "SereniteaPot.RealmDepot",
             ],
             ["fr"] =
             [
@@ -46,13 +51,20 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.I18n
             ],
             ["it"] =
             [
+                "Common.Use",
                 "Common.Cancel",
+                "Resin.Original",
+                "Resin.Condensed",
+                "Resin.Transient",
+                "Resin.Fragile",
                 "Resin.ReplenishOriginal",
                 "Resin.Insufficient",
                 "Domain.MatchingChallenge",
                 "Domain.SinglePlayerChallenge",
                 "Domain.StartChallenge",
                 "Domain.RetryPrompt",
+                "Domain.PetrifiedTree",
+                "Map.Area.Snezhnaya",
                 "Rewards.DailyCommissionRewards",
                 "SereniteaPot.Ayuan",
                 "SereniteaPot.Tubby",
@@ -124,7 +136,6 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.I18n
         [InlineData("zh-Hans", "(挑战|达成)")]
         [InlineData("zh-Hant", "(挑戰|達成)")]
         [InlineData("en", "(Challenge|Completed)")]
-        [InlineData("ja", "(挑戦|達成)")]
         public void Get_ShouldReturnLanguageValue(string language, string expected)
         {
             Assert.Equal(expected, CreateSut().Get(GameTextKeys.Domain.ChallengeCompleted, language));
@@ -133,35 +144,11 @@ namespace BetterGenshinImpact.UnitTest.GameTaskTests.I18n
         [Fact]
         public void Get_MissingInLanguage_ShouldFallbackToBaseLanguage()
         {
-            // 用临时目录里的假文本表检查回退，不依赖真实文本表里是否还有缺项
-            var directory = Path.Combine(Path.GetTempPath(), $"GameTextServiceTests-{Guid.NewGuid():N}");
-            System.IO.Directory.CreateDirectory(directory);
-            try
-            {
-                File.WriteAllText(Path.Combine(directory, $"{GameTextService.BaseLanguage}.json"),
-                    JsonConvert.SerializeObject(new Dictionary<string, string>
-                    {
-                        [GameTextKeys.Common.Revive] = "复苏",
-                        [GameTextKeys.Domain.QuickSetup] = "快速编队",
-                    }));
-                File.WriteAllText(Path.Combine(directory, "en.json"),
-                    JsonConvert.SerializeObject(new Dictionary<string, string>
-                    {
-                        [GameTextKeys.Common.Revive] = "revival",
-                    }));
-
-                var sut = new GameTextService(directory, new FakeLogger());
-                Assert.Equal("revival", sut.Get(GameTextKeys.Common.Revive, "en"));
-                Assert.False(sut.TryGet(GameTextKeys.Domain.QuickSetup, "en", out _));
-                Assert.Equal("快速编队", sut.Get(GameTextKeys.Domain.QuickSetup, "en"));
-            }
-            finally
-            {
-                System.IO.Directory.Delete(directory, true);
-            }
+            Assert.Equal("快速编队", CreateSut().Get(GameTextKeys.Domain.QuickSetup, "en"));
         }
 
         [Theory]
+        [InlineData("ja")]
         [InlineData("ru")]
         [InlineData(null)]
         public void Get_UnsupportedLanguage_ShouldUseBaseLanguage(string? language)

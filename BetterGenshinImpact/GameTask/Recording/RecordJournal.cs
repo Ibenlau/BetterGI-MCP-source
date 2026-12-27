@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.Service.Instance;
 using Newtonsoft.Json;
@@ -49,13 +50,16 @@ internal sealed class RecordJournal : IDisposable
     private readonly FileStream _stream;
     private readonly Queue<byte[]> _unsaved = [];
     private readonly object _lock = new();
+    private long _unsavedBytes;
+    private bool _isDisposed;
 
     internal RecordJournal(string path, RecordHeader header)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         // 不用缓冲：写成功就到了系统手里，BetterGI 突然退出也不丢；写失败时位置不动，下次从同一处重写
         _stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 0);
-        if (Write("header", header) is { } reason)
+        Write("header", header);
+        if (Problem is { } reason)
         {
             Dispose();
             File.Delete(path);
@@ -63,29 +67,41 @@ internal sealed class RecordJournal : IDisposable
         }
     }
 
-    internal string? Add(RecordSample sample) => Write("sample", sample);
+    /// <summary>有多少字节还只在内存里</summary>
+    internal long UnsavedBytes => Interlocked.Read(ref _unsavedBytes);
 
-    internal string? Add(RecordEvent item) => Write("event", item);
+    /// <summary>磁盘写不进去、只能先放在内存里时为原因</summary>
+    internal string? Problem { get; private set; }
+
+    internal void Add(RecordSample sample) => Write("sample", sample);
+
+    internal void Add(RecordEvent item) => Write("event", item);
 
     /// <summary>队伍是录到一半才认出来的，后写的算数</summary>
-    internal string? Add(IReadOnlyList<RecordedCharacter> party) => Write("party", party);
+    internal void Add(IReadOnlyList<RecordedCharacter> party) => Write("party", party);
 
     /// <summary>录完了。没有这一行就是中途退出了</summary>
-    internal string? End(RecordEnd end) => Write("end", end);
+    internal void End(RecordEnd end) => Write("end", end);
 
-    /// <returns>磁盘写不进去时为原因</returns>
-    private string? Write(string kind, object value)
+    private void Write(string kind, object value)
     {
         lock (_lock)
         {
-            _unsaved.Enqueue(ToLine(kind, value));
-            return Flush();
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            var line = ToLine(kind, value);
+            _unsaved.Enqueue(line);
+            Interlocked.Add(ref _unsavedBytes, line.Length);
+            Flush();
         }
     }
 
     /// <summary>把上次没写进去的写进磁盘</summary>
-    /// <returns>写不进去时为原因，全写完了为 null</returns>
-    internal string? Flush()
+    /// <returns>是不是全写进去了</returns>
+    internal bool Flush()
     {
         lock (_lock)
         {
@@ -95,18 +111,41 @@ internal sealed class RecordJournal : IDisposable
                 {
                     _stream.Write(line);
                     _unsaved.Dequeue();
+                    Interlocked.Add(ref _unsavedBytes, -line.Length);
                 }
 
-                return null;
+                Problem = null;
+                return true;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                return exception.Message;
+                Problem = exception.Message;
+                return false;
             }
         }
     }
 
-    public void Dispose() => _stream.Dispose();
+    /// <summary>还没写进磁盘的不要了</summary>
+    internal void Abandon()
+    {
+        lock (_lock)
+        {
+            _unsaved.Clear();
+            Interlocked.Exchange(ref _unsavedBytes, 0);
+            Problem = null;
+        }
+    }
+
+    /// <summary>别处正在写时，等它写完再关。关了以后再来的不记</summary>
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            _isDisposed = true;
+            Abandon();
+            _stream.Dispose();
+        }
+    }
 
     /// <summary>认好的位置，写法和原始记录一样，另存一个文件</summary>
     internal static byte[] ToLines(IEnumerable<RecordPosition> positions) => positions.SelectMany(x => ToLine("position", x)).ToArray();

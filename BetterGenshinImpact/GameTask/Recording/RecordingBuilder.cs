@@ -132,12 +132,13 @@ internal sealed partial class RecordingBuilder(
 
         _marks = new Queue<RecordEvent>(events.Where(x => x.Kind == RecordEvent.Mark));
         var runs = FindRuns();
-        var fights = FindFights();
+        _fights = new Queue<(int, int)>(AddActionFights(FindFights(runs)));
+        MatchActions([.. _fights]);
         for (var i = 0; i < runs.Count; i++)
         {
             if (runs[i].IsWorld)
             {
-                FollowWorld(runs[i], fights, i == runs.Count - 1);
+                FollowWorld(runs[i], i == runs.Count - 1);
             }
             else
             {
@@ -258,7 +259,7 @@ internal sealed partial class RecordingBuilder(
         return runs;
     }
 
-    private void FollowWorld((bool IsWorld, int Start, int End) run, List<(int Start, int End)> fights, bool isLastRun)
+    private void FollowWorld((bool IsWorld, int Start, int End) run, bool isLastRun)
     {
         (TrackPoint Point, double T)? idle = null;
         double? lostSince = null;
@@ -267,44 +268,41 @@ internal sealed partial class RecordingBuilder(
         {
             var sample = _samples[i];
             PassEvents(sample.T);
+            MarkProgress(i);
             if (i > run.Start && sample.T - _samples[i - 1].T is > PauseSeconds and var paused)
             {
                 idle = idle is { } before ? (before.Point, before.T + paused) : null;
                 lostSince += paused;
             }
 
-            if (fights.FirstOrDefault(x => x.Start == i) is { End: > 0 } fight)
+            if (PassFight(i, run, lostSince) is { } fought)
             {
-                var end = Math.Min(fight.End, run.End - 1);
-                if (PointOf(sample) is { } arena)
-                {
-                    _track.Add(arena);
-                }
-
-                AddFight();
-                i = end;
+                i = fought;
                 (idle, lostSince) = (null, null);
-                _last = PointOf(_samples[end]) is { } left ? (left, _samples[end].T) : _last;
                 continue;
             }
 
             if (PointOf(sample) is not { } point)
             {
                 lostSince ??= sample.T;
-                if (GetClimbEnd(i, run.End) is { } end)
+                if (PassClimb(i, run, false) is { } end)
                 {
                     // 贴着墙时认不出位置，这一步也不能少，否则路线会直直穿过墙
-                    AddClimb(i, end, run);
                     i = end;
                     idle = null;
                     continue;
                 }
 
-                if (IsPromptGone(i, run))
+                if (_presses.TryGetValue(i, out var press))
                 {
-                    _unsureInteractions.Add(sample.Prompt!);
+                    PassPress(press, i);
+                }
+                else if (IsPromptGone(i, run))
+                {
+                    (_ai.IsAttended(sample.T) ? _passedPrompts : _unsureInteractions).Add(sample.Prompt!);
                 }
 
+                PassKeyActions(i, false);
                 continue;
             }
 
@@ -319,10 +317,10 @@ internal sealed partial class RecordingBuilder(
                 idle = (point, sample.T);
             }
 
-            _track.Add(point);
-            if (GetClimbEnd(i, run.End) is { } top)
+            AddPoint(point);
+            PassKeyActions(i, true);
+            if (PassClimb(i, run, true) is { } top)
             {
-                AddClimb(i, top, run);
                 i = top;
                 idle = null;
                 _last = PointOf(_samples[top]) is { } above ? (above, _samples[top].T) : _last;
@@ -331,15 +329,12 @@ internal sealed partial class RecordingBuilder(
 
             if (IsInteraction(i, run))
             {
-                StepInto(i);
-                Flush(true);
-                AddInteract(sample.Prompt!);
-                _interactedAt = i;
+                AddInteract(i);
                 idle = null;
             }
         }
 
-        if (lostSince is { } lost && _samples[run.End - 1].T - lost > LostSeconds)
+        if (lostSince is { } lost && IsLost(lost, _samples[run.End - 1].T))
         {
             AddLost();
         }
@@ -351,14 +346,13 @@ internal sealed partial class RecordingBuilder(
 
     private void CheckContinuity(TrackPoint point, double time, double? lostSince)
     {
-        if (lostSince is { } lost && time - lost > LostSeconds)
+        if (lostSince is { } lost && IsLost(lost, time, point))
         {
             AddLost();
         }
         else if (HasTrack && _last is { } last && IsJump(last.Point, point, time - last.T) && (_teleport is null || last.Point.Map != point.Map))
         {
-            Flush(true);
-            AddHandoff("录制时位置在这里突然变了，没看出是怎么过去的。请到下一段路线的起点，再接着跑");
+            BreakTrack();
         }
         else if (lostSince is { } since && time - since > FlickerSeconds
             && (_last?.Point ?? (_teleport is { } start ? new TrackPoint(start.X, start.Y, null, start.Map) : null)) is { } from && point.Map == from.Map && point.DistanceTo(from) > IdleRange)
@@ -370,21 +364,28 @@ internal sealed partial class RecordingBuilder(
     private void AddLost()
     {
         Flush(true);
-        AddHandoff("录制时从这里开始定位不到自己在哪，这一段没有录下路线。请走到下一段的起点，再接着跑");
+        AddHandoff($"录制时从这里开始定位不到自己在哪，这一段没有录下路线。请走到下一段的起点，再接着跑{DescribeActions(_lostActions)}");
+        _lostActions.Clear();
     }
 
     private void EndIdle((TrackPoint Point, double T)? idle, double until, bool isBeginning)
     {
-        if (idle is { } since && !isBeginning && until - since.T >= IdleSeconds)
+        // AI 停下来想的时间不算，没有 AI 在操控时才可能是人在解谜
+        if (idle is { } since && !isBeginning && _ai.GetUnattended(since.T, until) is >= IdleSeconds and var seconds)
         {
             Flush(true);
-            AddHandoff($"录制时在这里停了约 {until - since.T:0} 秒，可能是在解谜或操作机关。看画面处理好再接着跑；没有要做的就直接接着跑");
+            AddHandoff($"录制时在这里停了约 {seconds:0} 秒，可能是在解谜或操作机关。看画面处理好再接着跑；没有要做的就直接接着跑");
         }
     }
 
-    /// <summary>交互提示消失后人一动不动，说明按了交互键；还在往前滑的是路过</summary>
+    /// <summary>交互提示消失后人一动不动，说明按了交互键；还在往前滑的是路过。AI 在操控时，按没按看它的动作</summary>
     private bool IsInteraction(int i, (bool IsWorld, int Start, int End) run)
     {
+        if (_presses.ContainsKey(i))
+        {
+            return true;
+        }
+
         if (!IsPromptGone(i, run))
         {
             return false;
@@ -393,11 +394,18 @@ internal sealed partial class RecordingBuilder(
         var after = _samples[(i + 1)..Math.Min(run.End, i + 4)].Select(PointOf).OfType<TrackPoint>().ToList();
         if (after.Count < 2)
         {
-            _unsureInteractions.Add(_samples[i].Prompt!);
+            (_ai.IsAttended(_samples[i].T) ? _passedPrompts : _unsureInteractions).Add(_samples[i].Prompt!);
             return false;
         }
 
-        return after.All(x => x.DistanceTo(after[0]) < 0.3 && (PointOf(_samples[i]) is not { } at || x.DistanceTo(at) < 3));
+        var isStill = after.All(x => x.DistanceTo(after[0]) < 0.3 && (PointOf(_samples[i]) is not { } at || x.DistanceTo(at) < 3));
+        if (isStill && _ai.IsAttended(_samples[i].T))
+        {
+            _passedPrompts.Add(_samples[i].Prompt!);
+            return false;
+        }
+
+        return isStill;
     }
 
     /// <summary>交互提示到这个样本为止，后面不见了</summary>
@@ -413,9 +421,9 @@ internal sealed partial class RecordingBuilder(
         var gap = _samples[run.Start..run.End];
         var scenes = gap.Select(x => x.Scene).ToHashSet();
         var promptAt = Enumerable.Range(Math.Max(0, run.Start - 3), Math.Min(3, run.Start)).LastOrDefault(x => _samples[x].Prompt is not null && IsWorld(_samples[x]), -1);
-        var isInteracted = promptAt >= 0 && promptAt == _interactedAt;
-        promptAt = isInteracted ? -1 : promptAt;
-        var prompt = promptAt < 0 ? null : _samples[promptAt].Prompt;
+        var isInteracted = (promptAt >= 0 && promptAt == _interactedAt) || IsJustPressed(promptAt, run.Start);
+        promptAt = isInteracted || IsOpenedByAction(run.Start) ? -1 : promptAt;
+        var prompt = promptAt >= 0 ? GetPrompt(promptAt) : isInteracted ? null : GetUnseenPrompt(_samples[run.Start].T);
         // 画面淡入时界面会一闪认不出，那几个样本没有位置，跳过去接着找
         var landing = _samples[run.End..Math.Min(worldEnd ?? run.End, run.End + 20)].Select(PointOf).FirstOrDefault(x => x is not null);
         var isMoved = _last is { } last && landing is { } to && last.Point.DistanceTo(to) > JumpDistance;
@@ -423,14 +431,21 @@ internal sealed partial class RecordingBuilder(
         if (scenes.Contains(FrameScenes.Defeated))
         {
             Flush(true);
-            AddHandoff("录制时角色在这里倒下了。请看画面，复活后走到下一段路线的起点再接着跑");
+            AddHandoff($"录制时角色在这里倒下了。请看画面，复活后走到下一段路线的起点再接着跑{DescribeActions(run)}");
         }
         else if (scenes.Contains(FrameScenes.Domain))
         {
             StepInto(promptAt);
             Flush(true);
-            AddInteract(prompt);
-            AddHandoff("录制时从这里进了秘境，秘境里没有坐标，录不了路线。请在里面做完，出来后再接着跑");
+            AddInteract(prompt, promptAt);
+            AddHandoff($"录制时从这里进了秘境，秘境里没有坐标，录不了路线。请在里面做完，出来后再接着跑{DescribeActions(run)}");
+        }
+        else if (PassOperations(run, scenes, promptAt, prompt, isInteracted, worldEnd is not null))
+        {
+            if (scenes.Contains(FrameScenes.Map) && isMoved)
+            {
+                AddTeleport(landing, run);
+            }
         }
         else if (scenes.Contains(FrameScenes.Dialog))
         {
@@ -442,36 +457,43 @@ internal sealed partial class RecordingBuilder(
                 _steps[^1] = _steps[^1] with { Until = new AiScriptCondition { Scene = FrameScenes.Dialog } };
             }
 
-            AddInteract(prompt);
+            AddInteract(prompt, promptAt);
             AddTalk(gap, isInteracted);
             if (scenes.Contains(FrameScenes.Map) && isMoved)
             {
-                AddTeleport(landing);
+                AddTeleport(landing, run);
             }
         }
-        else if (scenes.Contains(FrameScenes.Map) && (isMoved || scenes.Contains(FrameScenes.Loading)))
+        else if (scenes.Contains(FrameScenes.Map) && (isMoved || scenes.Contains(FrameScenes.Loading) || FindTeleportAction(run) is not null))
         {
+            DropDeadEnd(run, landing);
             Flush(false);
-            AddTeleport(landing);
+            AddTeleport(landing, run);
         }
         else if (scenes.Contains(FrameScenes.Menu) && prompt is not null)
         {
             StepInto(promptAt);
             Flush(true);
-            AddInteract(prompt);
+            AddInteract(prompt, promptAt);
             AddHandoff("录制时在这里打开了一个界面，可能要提交道具或做选择。请处理好并关掉界面，再接着跑");
         }
         else if (!scenes.Contains(FrameScenes.Map) && !scenes.Contains(FrameScenes.Menu) && worldEnd is not null && (prompt is not null || isMoved))
         {
             // 过场动画，或走进了另一块区域
             Flush(true);
-            AddInteract(prompt);
+            AddInteract(prompt, promptAt);
             _steps.Add(new GameAction { Kind = GameActionKinds.Wait, Seconds = 2 });
             _steps.Add(WaitForWorld());
         }
 
         if (isMoved)
         {
+            // 走到这里路线还没断的，是只看到一个界面，没看出怎么过去的
+            if (HasTrack)
+            {
+                BreakTrack();
+            }
+
             _last = null;
         }
     }

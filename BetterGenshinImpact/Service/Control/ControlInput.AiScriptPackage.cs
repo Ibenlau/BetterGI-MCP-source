@@ -69,8 +69,22 @@ internal static partial class ControlInput
         });
     }
 
-    private static Dictionary<string, T>? CheckNames<T>(Dictionary<string, T>? items, string extension) =>
-        items?.ToDictionary(x => CheckAiScriptName(TrimExtension(x.Key, extension)), x => x.Value);
+    private static Dictionary<string, T>? CheckNames<T>(Dictionary<string, T>? items, string extension)
+    {
+        if (items is null)
+        {
+            return null;
+        }
+
+        var names = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in items)
+        {
+            var name = CheckAiScriptName(TrimExtension(key, extension));
+            Require(names.TryAdd(name, value), $"有两个都叫“{name}”，存下来是同一个文件（不分大小写）。请换个名称。");
+        }
+
+        return names;
+    }
 
     /// <summary>名称可以带扩展名写，统一去掉</summary>
     private static string TrimExtension(string name, string extension) =>

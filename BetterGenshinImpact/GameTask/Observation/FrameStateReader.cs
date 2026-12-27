@@ -15,7 +15,7 @@ namespace BetterGenshinImpact.GameTask.Observation;
 /// <summary>
 /// 用 BetterGI 现有的画面识别读取状态
 /// </summary>
-internal sealed class FrameStateReader
+internal sealed class FrameStateReader : IDisposable
 {
     /// <summary>小地图朝向的最低置信度，与 CameraOrientation 判定为不可靠的界限一致</summary>
     private const double MinYawConfidence = 0.2;
@@ -26,14 +26,20 @@ internal sealed class FrameStateReader
     /// <summary>小图标的识别对象，按图片和画面尺寸缓存</summary>
     private static readonly ConcurrentDictionary<(string File, Size Size), RecognitionObject> IconCache = new();
 
+    /// <summary>最多缓存这么多。窗口每变一次大小就要另做一份，拖着边框改大小时会一路做下去</summary>
+    private const int MaxCachedIcons = 16;
+
     private readonly object _yawLock = new();
+    private bool _isDisposed;
 
     /// <summary>自带一份而不用 CameraOrientation 的共享实例：它有内部缓冲，不能与正在跑的任务同时使用</summary>
     private readonly Lazy<MiniMapPreprocessor> _miniMap = new();
 
-    /// <summary>读取一帧的全部状态</summary>
+    /// <summary>读取一帧的全部状态。里面有几处用官方的识字模型，用户正好在换模型时重读一遍</summary>
     /// <param name="region">1080P 以内的整张游戏画面</param>
-    internal FrameState Read(ImageRegion region)
+    internal FrameState Read(ImageRegion region) => ScreenTextOcr.Retry(() => ReadOnce(region));
+
+    private FrameState ReadOnce(ImageRegion region)
     {
         var scene = ReadScene(region, out var isBlank);
         var isPlaying = scene is FrameScenes.World or FrameScenes.Domain;
@@ -46,7 +52,8 @@ internal sealed class FrameStateReader
             InteractPrompt = prompt,
             InteractPromptY = promptY,
             ActiveCharacter = isPlaying ? ReadActiveCharacter(region) : null,
-            Motion = isPlaying ? ReadMotion(region) : null
+            Motion = isPlaying ? ReadMotion(region) : null,
+            LowHealth = isPlaying && ReviveModalHelper.IsLowHealth(region.SrcMat) ? true : null
         };
     }
 
@@ -68,7 +75,8 @@ internal sealed class FrameStateReader
             case GameUiCategory.BigMap:
                 return FrameScenes.Map;
             case GameUiCategory.Main:
-                return FrameScenes.World;
+                // 死亡界面上派蒙图标还在，官方 0.68.1 起会把它认成主界面。这里排除掉，AI 看到的才是“倒下了”而不是“在大世界”
+                return ReviveModalHelper.IsInReviveModal(region) ? FrameScenes.Defeated : FrameScenes.World;
         }
 
         // 认出界面之后才看是不是纯色，漆黑的洞穴里也有界面元素，不会误判
@@ -79,7 +87,7 @@ internal sealed class FrameStateReader
         }
 
         // 商店里卖的食物写着“复苏选中的角色”，会被当成复苏提示；复苏提示没有右上角的关闭按钮
-        if ((Bv.IsInRevivePrompt(region) && !Bv.IsInAnyClosableUi(region)) || Bv.IsInReviveModal(region))
+        if ((Bv.IsInRevivePrompt(region) && !Bv.IsInAnyClosableUi(region)) || ReviveModalHelper.IsInReviveModal(region))
         {
             return FrameScenes.Defeated;
         }
@@ -105,7 +113,7 @@ internal sealed class FrameStateReader
 
     /// <summary>左上角是否有圆形返回按钮，派蒙菜单和聊天界面用它代替右上角的关闭按钮</summary>
     /// <remarks>与 ElementRecognition.GetChatBackButton 是同一个模板，但那个方法每次都重新读文件</remarks>
-    private static bool HasReturnButton(ImageRegion region) =>
+    internal static bool HasReturnButton(ImageRegion region) =>
         HasIcon(region, "UseRedeemCode", "esc_return_button.png", new Rect(0, 0, 160, 160), 0.72);
 
     /// <summary>
@@ -124,10 +132,13 @@ internal sealed class FrameStateReader
             return false;
         }
 
-        // 两个模板长得像，会在同一个按钮上都命中，所以要求并排
         using var confirm = region.Find(ElementRecognition.Get("BtnWhiteConfirm", region));
-        return confirm.IsExist() && confirm.X - cancel.X > region.Width / 10 && Math.Abs(confirm.Y - cancel.Y) < region.Height / 50;
+        return confirm.IsExist() && IsButtonPair(cancel.ToRect(), confirm.ToRect(), new Size(region.Width, region.Height));
     }
+
+    /// <summary>取消在左、确认在右，并排放着。两个模板长得像，会在同一个按钮上都命中，所以要隔开一段</summary>
+    internal static bool IsButtonPair(Rect cancel, Rect confirm, Size frame) =>
+        confirm.X - cancel.X > frame.Width / 10 && Math.Abs(confirm.Y - cancel.Y) < frame.Height / 50;
 
     /// <param name="region">整张游戏画面</param>
     /// <param name="feature">图片所在的功能目录</param>
@@ -138,16 +149,29 @@ internal sealed class FrameStateReader
     {
         var recognitionObject = IconCache.GetOrAdd((file, new Size(region.Width, region.Height)), key =>
         {
-            var scale = Math.Min(key.Size.Width / 1920d, 1);
+            if (IconCache.Count >= MaxCachedIcons)
+            {
+                // 别的线程可能正拿着用，只丢开、不释放，图像内存等没人用了由系统回收
+                IconCache.Clear();
+            }
+
+            var scale = GetScale(key.Size.Width);
             return new RecognitionObject
             {
                 Name = file,
                 RecognitionType = RecognitionTypes.TemplateMatch,
                 TemplateImageMat = GameTaskManager.LoadAssetImage(feature, file, key.Size.Width, key.Size.Height),
-                RegionOfInterest = new Rect((int)(area.X * scale), (int)(area.Y * scale), (int)(area.Width * scale), (int)(area.Height * scale)),
+                RegionOfInterest = new Rect((int)(area.X * scale), (int)(area.Y * scale), (int)(area.Width * scale), (int)(area.Height * scale))
+                                   & new Rect(default, key.Size),
                 Threshold = threshold
             }.InitTemplate();
         });
+        // 范围为空时，Find 会去找整张画面
+        if (IsEmpty(recognitionObject.RegionOfInterest))
+        {
+            return false;
+        }
+
         using var icon = region.Find(recognitionObject);
         return icon.IsExist();
     }
@@ -190,21 +214,57 @@ internal sealed class FrameStateReader
             return (null, null);
         }
 
-        var scale = region.Width / 1920d;
+        var scale = GetScale(region.Width);
+        var y = key.Y * 1000 / region.Height;
         var area = new Rect(key.X + (int)(110 * scale), key.Y - (int)(6 * scale), (int)(560 * scale), key.Height + (int)(12 * scale))
                    & new Rect(0, 0, region.Width, region.Height);
+        if (IsEmpty(area))
+        {
+            return (string.Empty, y);
+        }
+
         using var text = new Mat(region.SrcMat, area);
-        return (string.Concat(ScreenTextOcr.Service.OcrResult(text).Regions.OrderBy(x => x.Rect.Center.X).Select(x => x.Text)).Trim(), key.Y * 1000 / region.Height);
+        return (string.Concat(ScreenTextOcr.Read(text).Regions.OrderBy(x => x.Rect.Center.X).Select(x => x.Text)).Trim(), y);
     }
+
+    /// <summary>相对 1080P 的比例，和识别图缩放的比例一致</summary>
+    private static double GetScale(int width) => Math.Min(width / 1920d, 1);
+
+    private static bool IsEmpty(Rect rect) => rect.Width <= 0 || rect.Height <= 0;
 
     /// <summary>从小地图读取朝向，看不清时返回 null</summary>
     internal double? ReadYaw(Mat frame)
     {
-        using var miniMap = new Mat(frame, MapAssets.Get(frame.Width, frame.Height).MimiMapRect);
+        var rect = MapAssets.Get(frame.Width, frame.Height).MimiMapRect;
+        // 窗口小于约 1413×795 时小地图太小，算法认不了；窗口正在变大小时，画面里可能放不下整张小地图
+        if (rect.Width < MiniMapPreprocessorUtils.Size || (rect & new Rect(0, 0, frame.Width, frame.Height)) != rect)
+        {
+            return null;
+        }
+
+        using var miniMap = new Mat(frame, rect);
         lock (_yawLock)
         {
+            if (_isDisposed)
+            {
+                return null;
+            }
+
             var (angle, confidence) = _miniMap.Value.PredictRotationWithConfidence(miniMap);
             return confidence < MinYawConfidence ? null : ToCompass(angle);
+        }
+    }
+
+    /// <summary>放掉认朝向用的缓冲，正在认的等它认完。之后再来读的，朝向都当作看不清，别的照常</summary>
+    public void Dispose()
+    {
+        lock (_yawLock)
+        {
+            _isDisposed = true;
+            if (_miniMap.IsValueCreated)
+            {
+                _miniMap.Value.Dispose();
+            }
         }
     }
 
@@ -222,7 +282,7 @@ internal sealed class FrameStateReader
             slots.Add(slot.IsExist() ? slot.ToRect() : default);
         }
 
-        var scale = Math.Min(region.Width / 1920d, 1);
+        var scale = GetScale(region.Width);
         using var arrow = region.Find(ElementRecognition.Get("CurrentAvatarThreshold", region));
         var active = arrow.IsExist() ? FindActiveSlot(arrow.ToRect(), slots, scale) : null;
         // 背景偏亮时认不出出战标识，改看编号块的颜色

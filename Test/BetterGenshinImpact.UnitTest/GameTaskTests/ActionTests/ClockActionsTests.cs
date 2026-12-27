@@ -87,6 +87,32 @@ public sealed class ClockActionsTests
         Assert.True(game.Game.CursorPath.Count <= 1, "不能去拨表盘，也不能点确认");
     }
 
+    /// <summary>一直回不到大世界时，再按 Esc 打开的不会是派蒙菜单，不能接着点</summary>
+    [Fact]
+    public async Task SetTime_ShouldStopWhenWorldIsOutOfReach()
+    {
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Menu) };
+        var outcome = await Run(game, new GameAction { Kind = "set_time", Hour = 7 });
+        Assert.Equal((ActionStopReasons.Failed, false), (outcome.StopReason, outcome.Details["timeSet"]));
+        Assert.Contains("没能回到游戏主界面", (string)outcome.Details["problem"]!);
+        Assert.All(game.Pressed, key => Assert.Equal(User32.VK.VK_ESCAPE, key));
+    }
+
+    /// <summary>认出是派蒙菜单才直接点时钟，玩家昵称里写着“祈愿”也不受影响；打开的是别的界面时先查文字</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SetTime_ShouldCheckTextUnlessPaimonMenu(bool isPaimonMenu)
+    {
+        var game = new FakeClock { IsPaimonMenu = isPaimonMenu };
+        game.Game.Texts.Add(new ScreenText("祈愿必出金", 60, 30, 200, 60));
+        var outcome = await Run(game.Game, new GameAction { Kind = "set_time", Hour = 7 });
+        Assert.Equal(isPaimonMenu, outcome.Details["timeSet"]);
+        Assert.Equal(isPaimonMenu, game.Game.Pressed.Contains(User32.VK.VK_LBUTTON));
+        Assert.Equal(!isPaimonMenu, outcome.Details.GetValueOrDefault("problem") is string problem && problem.Contains("祈愿"));
+        Assert.Equal(FrameScenes.World, game.Scene);
+    }
+
     /// <summary>表盘读数对不上时不代替模型放弃：再拨一次，照常确认，最后以改完的时间为准</summary>
     [Fact]
     public async Task SetTime_ShouldConfirmWithWarningWhenDialLooksWrong()
@@ -178,6 +204,7 @@ public sealed class ClockActionsTests
                 }
             };
             Game.CloseButton = () => _confirmedAt == 0 || Stopwatch.GetElapsedTime(_confirmedAt).TotalSeconds > 0.5;
+            Game.ReturnButton = () => IsPaimonMenu && Scene == FrameScenes.Menu;
         }
 
         private void Show(string current, string target)
@@ -203,6 +230,9 @@ public sealed class ClockActionsTests
         public string Scene { get; private set; } = FrameScenes.World;
 
         public bool OpensMenu { get; init; } = true;
+
+        /// <summary>按 Esc 打开的是派蒙菜单，左上角有圆形返回按钮</summary>
+        public bool IsPaimonMenu { get; init; } = true;
 
         public bool OpensClock { get; init; } = true;
 

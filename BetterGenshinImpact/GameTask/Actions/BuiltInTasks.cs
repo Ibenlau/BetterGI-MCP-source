@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,7 @@ using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.Recording;
+using BetterGenshinImpact.Service.Control;
 using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.Actions;
@@ -21,8 +23,8 @@ namespace BetterGenshinImpact.GameTask.Actions;
 /// 传送去了哪里
 /// </summary>
 /// <param name="To">传送点</param>
-/// <param name="OtherMatches">还有多少个传送点也符合说法</param>
-internal sealed record TeleportResult(string To, int OtherMatches);
+/// <param name="Others">也符合说法的其他传送点，离去的那个近的在前</param>
+internal sealed record TeleportResult(string To, IReadOnlyList<string> Others);
 
 /// <summary>
 /// 把 BetterGI 现有的自动战斗、传送和地图追踪当作一个动作来用，做法和用户的设置都不变
@@ -42,7 +44,7 @@ internal static class BuiltInTasks
     {
         return RunAsync(() =>
         {
-            var config = TaskContext.Instance().Config.AutoFightConfig;
+            var config = BgiHost.Config.AutoFightConfig;
             var (path, _) = AutoFightParam.ResolveStrategyPath(string.IsNullOrEmpty(config.StrategyName) ? "根据队伍自动选择" : config.StrategyName);
             if (path != AutoFightParam.ComboStrategyName && !Directory.Exists(path) && !File.Exists(path))
             {
@@ -86,11 +88,11 @@ internal static class BuiltInTasks
             await task.Tp(target.X, target.Y, mapName);
             if (to == TeleportTargets.Statue)
             {
-                var seconds = Math.Min(TaskContext.Instance().Config.TpConfig.HpRestoreDuration, MaxHealSeconds);
+                var seconds = Math.Min(BgiHost.Config.TpConfig.HpRestoreDuration, MaxHealSeconds);
                 await Task.Delay(TimeSpan.FromSeconds(seconds), cancellationToken);
             }
         }, cancellationToken).ConfigureAwait(false);
-        return new TeleportResult(TeleportTargets.Describe(target!), points.Count - 1);
+        return new TeleportResult(TeleportTargets.Describe(target!), TeleportTargets.DescribeOthers(points, target!));
     }
 
     /// <summary>跑一条路线，和在“地图追踪”里运行一样，按用户的设置换队伍、回血和拾取。没走完时抛出异常</summary>
@@ -145,7 +147,7 @@ internal static class BuiltInTasks
         finally
         {
             dispatcher?.EndTask();
-            if (TaskContext.Instance().Runtime is { } runtime)
+            if (BgiHost.Runtime is { } runtime)
             {
                 InputHub.ReleaseAll();
                 runtime.MaskWindowDrawingBoard.ClearAll();

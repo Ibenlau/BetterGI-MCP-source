@@ -64,14 +64,18 @@ internal interface IActionGame
     /// <param name="map">地图名称</param>
     MapPoint? ReadPosition(string map);
 
-    /// <summary>识别整张画面上的文字</summary>
-    IReadOnlyList<ScreenText> ReadTexts();
+    /// <summary>识别画面上的文字</summary>
+    /// <param name="area">只认这一块，比认整张快得多；不给就认整张。坐标都是在整张画面里的位置</param>
+    IReadOnlyList<ScreenText> ReadTexts(FrameArea? area = null);
 
     /// <summary>在画面的一块区域里找识别图</summary>
     ImageMatch FindImage(Mat image, FrameArea area);
 
     /// <summary>右上角有没有时钟页那种白色关闭按钮</summary>
     bool HasCloseButton();
+
+    /// <summary>左上角有没有圆形返回按钮。从大世界按 Esc 打开的界面里，只有派蒙菜单有它</summary>
+    bool HasReturnButton();
 
     /// <summary>取一份很小的灰度缩略图，用来比较画面有没有变化</summary>
     byte[] ReadThumbnail();
@@ -83,7 +87,11 @@ internal interface IActionGame
     Mat ReadGrayFrame();
 
     /// <summary>截一帧，找按 V 之后地上的导航星光</summary>
-    GuideTrail ReadGuideTrail();
+    /// <param name="fromAbove">镜头是不是压到底往下看的</param>
+    GuideTrail ReadGuideTrail(bool fromAbove = false);
+
+    /// <summary>从头顶往下看时截一帧，圈出认到的星光，角上附放大的小地图。不画网格：镜头随后会回正，图上的坐标用不了</summary>
+    Task<GameObservation> ObserveGuideAsync(GuideTrail trail, CancellationToken cancellationToken);
 
     /// <summary>左上角任务栏的文字，按从上到下排，含“高处 30m”这样的距离行</summary>
     IReadOnlyList<string> ReadQuestLines();

@@ -1,0 +1,16 @@
+<Project>
+
+	<!-- 增强版自己的编译设置，放在这里就不用改上游的 BetterGenshinImpact.UnitTest.csproj -->
+
+	<!-- MSBuild 只导入离项目最近的一份，上层以后有了同名文件也要照样生效 -->
+	<PropertyGroup>
+		<ParentDirectoryBuildTargets>$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))</ParentDirectoryBuildTargets>
+	</PropertyGroup>
+	<Import Project="$(ParentDirectoryBuildTargets)" Condition="'$(ParentDirectoryBuildTargets)' != ''" />
+
+	<!-- 测试里不小心碰到 App 时，它会以管理员身份启动测试目录里的 BetterGI.exe，等于真的开了一份 BetterGI。测试用不到这个程序，删掉就启动不了 -->
+	<Target Name="RemoveBetterGIExe" AfterTargets="Build">
+		<Delete Files="$(OutDir)BetterGI.exe" />
+	</Target>
+
+</Project>

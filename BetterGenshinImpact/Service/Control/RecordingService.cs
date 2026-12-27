@@ -9,7 +9,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Core.Config;
-using BetterGenshinImpact.GameTask;
 using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
@@ -20,6 +19,7 @@ using BetterGenshinImpact.GameTask.Runtime;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -33,15 +33,16 @@ namespace BetterGenshinImpact.Service.Control;
 /// </summary>
 public sealed partial class RecordingService : ObservableObject
 {
-    /// <summary>录 1 小时大约 1.4 GB，不到两小时的量就提醒</summary>
-    private const long LowSpace = 3L << 30;
+    /// <summary>录 1 小时大约 0.5 GB，加上要留给系统的，不到两小时的量就提醒</summary>
+    private const long LowSpace = (1L << 30) + MiniMapStore.MinFreeSpace;
 
-    internal static readonly string LowSpaceNotice = I18nText.Key("磁盘空间不多了，录 1 小时大约要 1.4 GB，最好先腾出空间");
+    internal static readonly string LowSpaceNotice = I18nText.Key("磁盘空间不多了，录 1 小时大约要 0.5 GB，最好先腾出空间");
 
     private static readonly string SwitchFile = Global.Absolute(@"User\mcp-recording.json");
     private static readonly string SessionFolder = Global.Absolute(@"User\McpRecordings");
     private static readonly string ScriptFolder = Global.Absolute(@"User\McpScripts");
 
+    /// <summary>开始、停止、退出前结束，一次只做一样。整理和删小地图由 <see cref="_organizer"/> 自己把关</summary>
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly GameFrameObserver _observer = new();
     private readonly ILogger _logger = App.GetLogger<RecordingService>();
@@ -66,7 +67,8 @@ public sealed partial class RecordingService : ObservableObject
     {
         _isEnabled = ReadSwitch();
         _organizer = new RecordingOrganizer(_archive, CreateLocator, Build, Refresh, _logger);
-        _exit = new RecordingExit(() => _active?.Recorder.Store, _organizer, EndForExitAsync);
+        _exit = new RecordingExit(_organizer, async () => _stoppedItself = await EndAsync(RecordJournal.Interrupted).ConfigureAwait(false) ?? _stoppedItself);
+        App.GetService<IHostApplicationLifetime>()?.ApplicationStopping.Register(_organizer.StopAll);
         Refresh();
         _timer = new Timer(_ =>
         {
@@ -145,11 +147,11 @@ public sealed partial class RecordingService : ObservableObject
     /// <summary>还没存成脚本，也不在整理的，最近的在后</summary>
     internal IReadOnlyList<string> GetUnfinished()
     {
-        var running = _organizer.Jobs.Where(x => x.IsRunning).Select(x => x.Session).Append(_active?.Job.Session).ToHashSet();
+        var running = _organizer.Jobs.Where(x => x.IsRunning).Select(x => x.Session).Append(_organizer.Following?.Session).ToHashSet();
         return Sessions.Where(x => x.IsUnfinished && !running.Contains(x.Session)).Select(x => x.Session).ToList();
     }
 
-    /// <summary>重新看一遍文件夹。小地图可能有几万张，放到后台数</summary>
+    /// <summary>重新看一遍文件夹，小地图太多时先删掉最旧的。小地图可能有几万张，放到后台做</summary>
     private void Refresh()
     {
         var version = Interlocked.Increment(ref _refreshes);
@@ -157,7 +159,8 @@ public sealed partial class RecordingService : ObservableObject
         {
             try
             {
-                var sessions = _archive.List().Where(x => x.Session != _active?.Job.Session).ToList();
+                _organizer.Trim();
+                var sessions = _archive.List(_organizer.Following?.Session);
                 if (version == Volatile.Read(ref _refreshes))
                 {
                     Sessions = sessions;
@@ -194,6 +197,7 @@ public sealed partial class RecordingService : ObservableObject
                 throw new ControlException("unsupported_game", I18nText.Key("自动录制只支持本机运行的原神窗口，不支持云原神网页版。"));
             }
 
+            await Task.Run(_organizer.EnsureSaved).ConfigureAwait(false);
             var active = await Task.Run(() => Create(runtime, name)).ConfigureAwait(false);
             _stoppedItself = null;
             _active = active;
@@ -213,7 +217,7 @@ public sealed partial class RecordingService : ObservableObject
 
     private Active Create(GameRuntime runtime, string? name)
     {
-        var config = TaskContext.Instance().Config;
+        var config = BgiHost.Config;
         var header = new RecordHeader
         {
             Format = RecordHeader.CurrentFormat,
@@ -225,50 +229,57 @@ public sealed partial class RecordingService : ObservableObject
             MapMatchMethod = config.PathingConditionConfig.MapMatchingMethod
         };
         var notice = MiniMapStore.GetFreeSpace(SessionFolder) < LowSpace ? LowSpaceNotice : null;
-        var store = new SessionStore(_archive.GetPath($"{header.StartedAt:yyyyMMdd_HHmmss}"), header);
-        return new Active(new SessionRecorder(runtime, _observer, store, _logger), _organizer.Follow(store), notice);
+        var store = new SessionStore(_archive.GetPath($"{header.StartedAt:yyyyMMdd_HHmmss_fff}"), header);
+        var job = _organizer.Follow(store);
+        return new Active(new SessionRecorder(runtime, _observer, store, () => _organizer.UnsavedBytes, _logger), job, notice);
     }
 
     /// <summary>录制自己停下时（游戏断开、录满时间等），和用户点了结束一样接着整理，并马上让人知道</summary>
     private async Task FinishAfterEndAsync(Active active)
     {
         await active.Recorder.Store.Ended.ConfigureAwait(false);
-        if (Finish(active) is { RecordProblem: { } problem } job)
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            _stoppedItself = job;
-            // 写进日志，用户在游戏遮罩上就能看到
-            _logger.LogWarning("自动录制停下了：{Problem}。前面录下的都在，正在整理成脚本", problem);
-            SystemSounds.Exclamation.Play();
+            if (Finish(active) is { RecordProblem: { } problem } job)
+            {
+                _stoppedItself = job;
+                // 写进日志，用户在游戏遮罩上就能看到
+                _logger.LogWarning("自动录制停下了：{Problem}。前面录下的都在，正在整理成脚本", problem);
+                SystemSounds.Exclamation.Play();
+            }
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
-    /// <summary>录完了，交给后台整理。已经交过的返回 null</summary>
+    /// <summary>录完了，交给后台整理。已经交过的返回 null。在 <see cref="_gate"/> 里才能调用</summary>
     private RecordingJob? Finish(Active active)
     {
-        lock (_organizer)
+        if (!ReferenceEquals(_active, active))
         {
-            if (!ReferenceEquals(_active, active))
-            {
-                return null;
-            }
-
-            active.Job.RecordProblem = active.Recorder.Store.Problem;
-            _active = null;
-            _organizer.Show(active.Job);
+            return null;
         }
 
+        active.Recorder.Dispose();
+        _organizer.Show(active.Job);
+        _active = null;
         IsRecording = false;
         _logger.LogInformation("自动录制已停止，共 {Seconds} 秒，还有 {Pending} 处位置要认", active.Recorder.Seconds, active.Job.Pending);
         return active.Job;
     }
 
     /// <summary>认不出时依次换别的地图</summary>
-    private static SampleLocator CreateLocator(RecordHeader header, MiniMapStore miniMaps)
+    private static SampleLocator CreateLocator(RecordHeader header, MiniMapStore miniMaps, CancellationToken cancellation)
     {
         string[] maps = [header.MapName, .. Enum.GetNames<MapTypes>().Where(x => x != header.MapName)];
-        return new SampleLocator(maps,
-            name => new GameLocator(name, MapManager.GetMap(name, header.MapMatchMethod), (x, y) => FindTeleport(name, x, y, RecordingBuilder.LandingRange) is not null),
-            miniMaps, App.GetLogger<SampleLocator>());
+        return new SampleLocator(maps, Open, miniMaps, App.GetLogger<SampleLocator>(), cancellation);
+
+        // 提瓦特要占约 1 GB，和地图追踪共用一份；别的很小，平时又用不着，自己加载一份，认完就放掉
+        GameLocator Open(string name) => new(name, MapManager.GetMap(name, header.MapMatchMethod),
+            (x, y) => FindTeleport(name, x, y, RecordingBuilder.LandingRange) is not null, name == nameof(MapTypes.Teyvat));
     }
 
     /// <summary>游戏目录的 config.ini 里写着版本号，读不到为 null</summary>
@@ -300,43 +311,27 @@ public sealed partial class RecordingService : ObservableObject
     /// <summary>停止录制，存完最后一帧就返回。位置和脚本在后台整理，可以马上再录</summary>
     internal async Task<ControlRecordStopped> StopAsync()
     {
-        var active = _active;
-        if (active is not null)
-        {
-            await active.Recorder.StopAsync().ConfigureAwait(false);
-            Finish(active);
-        }
-
         // 已经自己停下的，也当作这一次来停
-        var job = active?.Job ?? Interlocked.Exchange(ref _stoppedItself, null) ?? throw NotRecording();
-        return ToStopped(job);
+        return ToStopped(await EndAsync(null).ConfigureAwait(false) ?? Interlocked.Exchange(ref _stoppedItself, null) ?? throw NotRecording());
     }
 
     /// <summary>用原始记录重新整理一遍，存成新的脚本，不动以前的。在后台做，马上返回</summary>
     /// <param name="session">记录的名称，不给时为最近一次</param>
     internal ControlRecordStopped Rebuild(string? session)
     {
-        var recording = _active?.Job.Session;
-        if (recording is not null && session == recording)
-        {
-            throw new ControlException("busy", I18nText.Key("这一次还在录，先停止再整理。"));
-        }
-
-        var job = _organizer.Rebuild(_archive.Find(session, recording) ?? throw new ControlException("session_not_found", I18nText.Key("没有找到这次录制的记录。")));
-        return ToStopped(job);
+        var found = _archive.Find(session, _organizer.Following?.Session) ?? throw new ControlException("session_not_found", I18nText.Key("没有找到这次录制的记录。"));
+        return ToStopped(_organizer.Rebuild(found));
     }
+
+    /// <summary>停下整理，录下的都留着，只给用户用</summary>
+    internal void StopOrganizing(string session) => _organizer.Stop(session);
 
     /// <summary>删掉一次录制的小地图，只给用户用。原始记录、认出的位置和脚本都留着</summary>
     internal async Task DeleteMiniMapsAsync(string session)
     {
-        if (_organizer.Jobs.Any(x => x.IsRunning && x.Session == session))
-        {
-            throw new ControlException("busy", I18nText.Key("正在整理这一次，整理完再删。"));
-        }
-
         try
         {
-            await Task.Run(() => _archive.GetMiniMaps(session).Delete()).ConfigureAwait(false);
+            await Task.Run(() => _organizer.DeleteMiniMaps(session)).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -349,6 +344,9 @@ public sealed partial class RecordingService : ObservableObject
         }
     }
 
+    /// <summary>录完了却写不进磁盘的不要了，把内存让出来，只给用户用</summary>
+    internal void AbandonUnsaved() => _organizer.Abandon();
+
     /// <summary>现在退出会少录或丢东西时，说明是什么；可以放心退出时为 null</summary>
     internal string? GetExitProblem() => _exit.Problem;
 
@@ -356,22 +354,37 @@ public sealed partial class RecordingService : ObservableObject
     /// <returns>存不下来、不能退出的原因，可以退出时为 null</returns>
     internal Task<string?> EndBeforeExitAsync() => _exit.EndAsync();
 
-    private async Task EndForExitAsync()
+    /// <summary>停下正在录的，交给后台整理</summary>
+    /// <param name="reason">不是用户要停的时候，写进记录的原因</param>
+    /// <returns>停下的那一次，没在录时为 null</returns>
+    private async Task<RecordingJob?> EndAsync(string? reason)
     {
-        if (_active is { } active)
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            await active.Recorder.StopAsync(RecordJournal.Interrupted).ConfigureAwait(false);
-            if (Finish(active) is { } job)
+            if (_active is not { } active)
             {
-                _stoppedItself = job;
+                return null;
             }
+
+            await active.Recorder.StopAsync(reason).ConfigureAwait(false);
+            return Finish(active);
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
-    /// <summary>用户要退出时先问一句。没有在录、都存好了就不问。只能在 UI 线程调用</summary>
+    /// <summary>用户关主窗口时要不要先问。刚同意过就不用</summary>
+    internal bool CanExitWithoutAsking => _exit.IsConfirmed || GetExitProblem() is null;
+
+    /// <summary>用户要退出时先问一句。没有在录、都存好了，或者刚同意过，就不问。只能在 UI 线程调用</summary>
     /// <returns>可不可以退出</returns>
-    internal bool ConfirmExit() => GetExitProblem() is not { } problem
-        || ThemedMessageBox.ShowTranslated(I18nService.Instance.Translate(problem), ThemedMessageBox.MessageBoxIcon.Question, I18nService.Instance.Translate("仍要退出 BetterGI 吗？"), MessageBoxButton.YesNo, MessageBoxResult.No) == MessageBoxResult.Yes;
+    internal bool ConfirmExit() =>
+        // 主窗口已经关掉时托盘图标也没了，不退出只会剩一个看不见的进程，所以这时不再问
+        Application.Current?.MainWindow is null || _exit.Confirm(problem =>
+            ThemedMessageBox.ShowTranslated(I18nService.Instance.Translate(problem), ThemedMessageBox.MessageBoxIcon.Question, I18nService.Instance.Translate("仍要退出 BetterGI 吗？"), MessageBoxButton.YesNo, MessageBoxResult.No) == MessageBoxResult.Yes);
 
     private static ControlRecordStopped ToStopped(RecordingJob job) => new(job.Session, job.Pending, job.RecordProblem);
 
@@ -384,22 +397,7 @@ public sealed partial class RecordingService : ObservableObject
             throw new ControlException(RecordingOrganizer.NothingRecorded, I18nText.Key("没有录到可以回放的内容：角色没有移动，也没有对话和交互。"));
         }
 
-        return RecordedScriptSaver.Save(ScriptFolder, GetFreeName(header, scripts), scripts);
-    }
-
-    /// <summary>不覆盖已有的脚本，重名时加编号</summary>
-    private static string GetFreeName(RecordHeader header, IReadOnlyList<RecordedScript> scripts)
-    {
-        var name = RecordingBuilder.ToFileName(header.Name ?? scripts[0].Info.Stages?[0] ?? string.Empty);
-        if (name.Length == 0)
-        {
-            name = $"录制 {header.StartedAt:MMdd-HHmm}";
-        }
-
-        return Enumerable.Range(1, int.MaxValue).Select(x => x == 1 ? name : $"{name}({x})")
-            .First(x => Enumerable.Range(0, scripts.Count).All(i => !Exists(RecordedScriptSaver.GetPartName(x, i))));
-
-        static bool Exists(string name) => Directory.Exists(Path.Combine(ScriptFolder, name)) || File.Exists(Path.Combine(ScriptFolder, name + ".json"));
+        return RecordedScriptSaver.Save(ScriptFolder, RecordedScriptSaver.GetFreeName(ScriptFolder, header, scripts), scripts);
     }
 
     private static RecordedTeleport? FindTeleport(string mapName, double x, double y, double range)

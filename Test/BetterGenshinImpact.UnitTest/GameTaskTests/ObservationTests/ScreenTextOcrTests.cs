@@ -1,8 +1,10 @@
 using System.Drawing;
-using System.Globalization;
+using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Recognition.OCR.Paddle;
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.Observation;
+using OpenCvSharp;
 using OpenCvSharp.Extensions;
 using static BetterGenshinImpact.Core.Recognition.OCR.Paddle.PaddleOcrService;
 
@@ -35,15 +37,92 @@ public sealed class ScreenTextOcrTests
         Assert.All(buttons, button => Assert.Contains(texts, text => ScreenWords.Find(text, [button]) is not null));
     }
 
-    /// <summary>默认设置下日语要用能读假名的模型，原有 5 种语言选的模型不变</summary>
+    /// <summary>一份模型占一两百 MB，几个线程同时第一次读画面时不能各加载一份、再把多的丢着不放</summary>
     [Fact]
-    public void DefaultModel_ShouldSuitGameLanguage()
+    public void ReloadableOcr_ShouldLoadOnlyOnce()
     {
-        (string Language, PaddleOcrModelType Model)[] expected =
-        [
-            ("ja", PaddleOcrModelType.V5), ("zh-Hans", PaddleOcrModelType.V4), ("zh-Hant", PaddleOcrModelType.V5),
-            ("en", PaddleOcrModelType.V4En), ("fr", PaddleOcrModelType.V5Latin), ("it", PaddleOcrModelType.V5Latin)
-        ];
-        Assert.All(expected, x => Assert.Same(x.Model, PaddleOcrModelType.FromCultureInfoV4(new CultureInfo(x.Language))));
+        var loaded = new List<FakeOcr>();
+        var ocr = new ReloadableOcr(() =>
+        {
+            Thread.Sleep(50);
+            var one = new FakeOcr();
+            lock (loaded)
+            {
+                loaded.Add(one);
+            }
+
+            return one;
+        });
+        using var start = new Barrier(6);
+        var threads = Enumerable.Range(0, 6).Select(_ => new Thread(() =>
+        {
+            start.SignalAndWait();
+            ocr.Get();
+        })).ToList();
+        threads.ForEach(x => x.Start());
+        threads.ForEach(x => x.Join());
+
+        var first = Assert.Single(loaded);
+        Assert.Same(first, ocr.Get());
+
+        // 放掉之后再要用时重新加载
+        ocr.Unload();
+        ocr.Unload();
+        Assert.True(first.IsDisposed);
+        Assert.NotSame(first, ocr.Get());
+        Assert.Equal(2, loaded.Count);
+    }
+
+    /// <summary>加载失败不记住，下次再试</summary>
+    [Fact]
+    public void ReloadableOcr_ShouldLoadAgainAfterFailure()
+    {
+        var tries = 0;
+        var ocr = new ReloadableOcr(() => ++tries == 1 ? throw new FileNotFoundException() : new FakeOcr());
+        Assert.Throws<FileNotFoundException>(ocr.Get);
+        Assert.NotNull(ocr.Get());
+    }
+
+    /// <summary>用户在设置里换模型时，正拿在手里的那份会被放掉。换新的一份接着读，一直读不了才算失败</summary>
+    [Fact]
+    public void Retry_ShouldTakeNewModelWhenDisposed()
+    {
+        var ocr = new ReloadableOcr(() => new FakeOcr());
+        var reads = 0;
+        Assert.Equal("读到了", ScreenTextOcr.Retry(() =>
+        {
+            var service = ocr.Get();
+            if (++reads == 1)
+            {
+                ocr.Unload();
+            }
+
+            return service.Ocr(new Mat());
+        }));
+        Assert.Equal(2, reads);
+
+        Assert.Throws<ObjectDisposedException>(() => ScreenTextOcr.Retry<string>(() =>
+        {
+            reads++;
+            throw new ObjectDisposedException("OcrFactory");
+        }));
+        Assert.Equal(5, reads);
+    }
+
+    private sealed class FakeOcr : IOcrService, IDisposable
+    {
+        public bool IsDisposed { get; private set; }
+
+        public string Ocr(Mat mat)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            return "读到了";
+        }
+
+        public string OcrWithoutDetector(Mat mat) => Ocr(mat);
+
+        public OcrResult OcrResult(Mat mat) => new([]);
+
+        public void Dispose() => IsDisposed = true;
     }
 }

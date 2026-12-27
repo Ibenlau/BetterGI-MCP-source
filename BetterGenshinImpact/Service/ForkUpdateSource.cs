@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -7,6 +8,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.Helpers.Http;
 using BetterGenshinImpact.Model;
 using BetterGenshinImpact.Service.I18n;
 using BetterGenshinImpact.View.Windows;
@@ -69,7 +71,8 @@ internal static class ForkUpdateSource
         ForkRelease? release;
         try
         {
-            using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            // 共用一份，不能用完就释放：先用一边的答复返回时，另一边可能还没停下
+            var httpClient = HttpClientFactory.GetClient(nameof(ForkUpdateSource), () => new HttpClient { Timeout = TimeSpan.FromSeconds(15) });
             release = await GetLatestAsync(httpClient, CancellationToken.None);
         }
         catch (Exception) when (isManual)
@@ -173,15 +176,30 @@ internal static class ForkUpdateSource
     {
         var manifest = JObject.Parse(await httpClient.GetStringAsync(MirrorManifest, cancellationToken));
         var version = (string?)manifest["version"];
-        var url = (string?)manifest["url"];
-        // 只认本站的下载地址，清单被改坏时不会把用户带到别处
-        if (!SemVersion.TryParse(version, SemVersionStyles.Strict, out _)
-            || url is null || !url.StartsWith(MirrorBase, StringComparison.Ordinal))
+        if (!SemVersion.TryParse(version, SemVersionStyles.Strict, out _) || ToMirrorUrl((string?)manifest["url"]) is not { } url)
         {
             throw new FormatException("下载站的更新清单不对");
         }
 
         return new ForkRelease(version!, url);
+    }
+
+    /// <summary>
+    /// 只认本站这个文件夹里的下载地址，清单被改坏时不会把用户带到别处。
+    /// 开头对上了还不够：“..”会跳出文件夹，引号、空白会变成浏览器命令行里的另一个参数
+    /// </summary>
+    /// <returns>规范写法的地址，不能用时为 null</returns>
+    private static string? ToMirrorUrl(string? url)
+    {
+        if (url is null || url.Any(x => char.IsWhiteSpace(x) || char.IsControl(x) || x is '"' or '\'' or '\\')
+            || !Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
+        {
+            return null;
+        }
+
+        // 规范写法里协议、主机、默认端口和“..”都已经算清楚，一次比完
+        return uri.AbsoluteUri.StartsWith(MirrorBase, StringComparison.Ordinal) ? uri.AbsoluteUri : null;
     }
 
     private static async Task<ForkRelease?> GetFromGitHubAsync(HttpClient httpClient, CancellationToken cancellationToken)

@@ -9,7 +9,7 @@ using static BetterGenshinImpact.UnitTest.GameTaskTests.ActionTests.ActionTestHe
 namespace BetterGenshinImpact.UnitTest.GameTaskTests.ActionTests;
 
 /// <summary>安全红线：急停、失焦、断线、超时时抬键，拦下消耗资源的点击</summary>
-public sealed class ActionSafetyTests
+public sealed partial class ActionSafetyTests
 {
     /// <summary>左键在界面里就是点击：攻击也不能绕过对消耗资源的拦截</summary>
     [Theory]
@@ -379,6 +379,7 @@ public sealed class ActionSafetyTests
         ScreenText ok = new("OK", 641, 832, 667, 856);
         Assert.NotNull(ClickSafety.FindBlockedWord([ok, new ScreenText("13451246/120000", 473, 745, 591, 770)], 526, 844));
         Assert.Null(ClickSafety.FindBlockedWord([ok, new ScreenText("30262 / 45262", 466, 925, 534, 945)], 654, 844));
+        Assert.Null(ClickSafety.FindBlockedWord([ok, new ScreenText("45200 / 45200", 466, 925, 534, 945)], 654, 844));
     }
 
     /// <summary>V6 模型对红线词的已知误认，也要拦下</summary>
@@ -440,6 +441,8 @@ public sealed class ActionSafetyTests
     [InlineData("Wishx10", "wish", true)] // 数量和词连在一起
     [InlineData("20Resin", "resin", true)]
     [InlineData("レベルアップする", "レベルアップ", true)]
+    [InlineData("天賦LVUP", "賦LvUP", true)] // 日文词里夹着字母，大小写常认错
+    [InlineData("長押しでLvUp", "でLvUP", true)]
     [InlineData("ガチャ", "カチャ", false)] // 去重音不能把假名的浊点也去掉
     public void ScreenWords_ShouldMatchAcrossLanguages(string text, string word, bool isFound)
     {

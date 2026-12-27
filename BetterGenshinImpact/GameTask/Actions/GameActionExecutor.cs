@@ -17,7 +17,7 @@ internal sealed class GameActionExecutor
     /// <summary>单次动作的最长时间，含读取画面</summary>
     private static readonly TimeSpan ActionTimeout = TimeSpan.FromSeconds(20);
 
-    /// <summary>调时间、战斗、传送和连着做几个动作的最长时间。要短于客户端等待答复的时间</summary>
+    /// <summary>调时间、战斗、传送、瞄准射击和连着做几个动作的最长时间。要短于客户端等待答复的时间</summary>
     private static readonly TimeSpan LongActionTimeout = TimeSpan.FromSeconds(40);
 
     private readonly IActionGame _game;
@@ -69,7 +69,7 @@ internal sealed class GameActionExecutor
     {
         var outcome = new GameActionOutcome();
         var timeout = action.Kind is GameActionKinds.SetTime or GameActionKinds.Fight or GameActionKinds.Teleport or GameActionKinds.Sequence
-                or GameActionKinds.FollowGuide
+                or GameActionKinds.FollowGuide or GameActionKinds.AimShot
             ? LongActionTimeout
             : ActionTimeout;
         using (var guard = new ActionGuard(_game, timeout, disconnected))
@@ -85,8 +85,14 @@ internal sealed class GameActionExecutor
                     outcome.Warn($"决定这个动作时的界面是 {scene}，执行时像是 {before.Scene}，请核对结果。");
                 }
 
+                var view = ReadViewBeforeMove(action, before);
                 await PerformAsync(action, before, guard, outcome).ConfigureAwait(false);
                 outcome.Completed = outcome.StopReason is null;
+                if (view is not null && outcome.Completed)
+                {
+                    // 和跟随导航判断走不动的标准一样。只是提示：远处一片空旷时走了也可能变化很小
+                    outcome.Details["viewStill"] = !ActionTools.IsClimbing(view, _game.ReadThumbnail());
+                }
             }
             catch (OperationCanceledException) when (guard.StopReason is not null)
             {
@@ -99,8 +105,8 @@ internal sealed class GameActionExecutor
         }
 
         disconnected.ThrowIfCancellationRequested();
-        // 时钟页的图是中途截的，还要再附一张做完之后的
-        if (outcome.Images.All(x => x.Label == ClockActions.ClockLabel))
+        // 时钟页、跟着导航没走到时往下看的图都是中途截的，还要再附一张做完之后的
+        if (outcome.Images.All(x => x.Label == ClockActions.ClockLabel || (x.Label == GuideSight.Label && !action.LookOnly)))
         {
             await Task.Delay(ActionTools.SettleDuration, disconnected).ConfigureAwait(false);
             outcome.Images.Add(new GameActionImage("after", await _game.ObserveAsync(outcome.Images.Count + 1, disconnected).ConfigureAwait(false)));
@@ -108,6 +114,14 @@ internal sealed class GameActionExecutor
 
         outcome.ShowWarnings();
         return outcome;
+    }
+
+    /// <summary>单独走一段时，先记下画面，走完好看有没有被挡住。连着做的、AI 脚本里的不看，免得耽误时间</summary>
+    private byte[]? ReadViewBeforeMove(GameAction action, FrameState before)
+    {
+        return action is { Kind: GameActionKinds.Move } && action.SecondsOr(1) >= TimeSpan.FromSeconds(0.5) && before.Scene.IsPlaying()
+            ? _game.ReadThumbnail()
+            : null;
     }
 
     /// <summary>
@@ -146,21 +160,18 @@ internal sealed class GameActionExecutor
         }
 
         var isPlaying = ClickSafety.IsPlaying(_game, before);
-        // 左键在界面里就是点击，同样要拦下消耗资源的操作
+        // 左键在界面里就是点击，同样要拦下消耗资源的操作。光标不在游戏上时，点下去会落到别的窗口
         if (!isPlaying && action.Kind is (GameActionKinds.Attack or GameActionKinds.AimShot))
         {
-            if (_game.GetCursor() is { } cursor)
-            {
-                await ClickSafety.EnsureAllowedAsync(_game, cursor.X, cursor.Y, guard).ConfigureAwait(false);
-            }
-            else if (!before.Scene.IsPlaying())
-            {
-                throw ClickSafety.Covered(_game);
-            }
+            var (x, y) = _game.GetCursor() ?? throw ClickSafety.Covered(_game);
+            await ClickSafety.EnsureAllowedAsync(_game, x, y, guard).ConfigureAwait(false);
         }
 
+        // 对话里的交互、跳跃只是往下说。press 按的可能是任何键，只有正好是交互键才算
+        var isAdvancingDialog = before.Scene == FrameScenes.Dialog
+                                && (action.Kind != GameActionKinds.Press || GetPressedKey(action) == _game.GetKey(GIActions.PickUpOrInteract));
         // 边走边跳按的也是空格
-        if (!isPlaying && before.Scene != FrameScenes.Dialog
+        if (!isPlaying && !isAdvancingDialog
             && (action is { Kind: GameActionKinds.Move, Jump: true }
                 || action.Kind is GameActionKinds.Interact or GameActionKinds.Cast or GameActionKinds.UseSpecial or GameActionKinds.Jump
                     or GameActionKinds.Drop or GameActionKinds.AimShot or GameActionKinds.Press))
@@ -198,15 +209,16 @@ internal sealed class GameActionExecutor
             GameActionKinds.Teleport => _tasks.TeleportAsync(action, guard, outcome),
             GameActionKinds.Path => _tasks.FollowPathAsync(action, guard, outcome),
             GameActionKinds.Talk => _talk.TalkAsync(action, guard, outcome),
-            GameActionKinds.FollowGuide => _guide.FollowAsync(action, guard, outcome),
-            // 字母和数字的键码就是大写字符本身
-            GameActionKinds.Press => guard.PressAsync((User32.VK)char.ToUpperInvariant(action.Key![0]),
-                action.Seconds is null ? ActionTools.TapDuration : action.SecondsOr(0)),
+            GameActionKinds.FollowGuide => _guide.RunAsync(action, guard, outcome),
+            GameActionKinds.Press => guard.PressAsync(GetPressedKey(action), action.Seconds is null ? ActionTools.TapDuration : action.SecondsOr(0)),
             GameActionKinds.Sequence => RunStepsAsync(action.Steps!, before, guard, outcome),
             GameActionKinds.Wait => guard.DelayAsync(action.SecondsOr(1)),
             _ => throw new InvalidOperationException($"未处理的动作：{action.Kind}")
         }).ConfigureAwait(false);
     }
+
+    /// <summary>press 按的键。字母和数字的键码就是大写字符本身</summary>
+    private static User32.VK GetPressedKey(GameAction action) => (User32.VK)char.ToUpperInvariant(action.Key![0]);
 
     /// <summary>先走准到墙根，正对着墙再爬：斜着蹭会顶在突出来的梁下面</summary>
     private async Task ClimbAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome)

@@ -29,6 +29,9 @@ internal sealed class FrameState
     /// <summary>特殊的移动状态，取值见 <see cref="FrameMotions"/>。平常走路、站立时为 null</summary>
     public string? Motion { get; init; }
 
+    /// <summary>出战角色的血条已经变红。没变红或看不到血条时为 null</summary>
+    public bool? LowHealth { get; init; }
+
     /// <summary>画面是否几乎是纯色，没有可看的内容</summary>
     public bool Blank { get; init; }
 }

@@ -1,6 +1,7 @@
 using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.Observation;
 using BetterGenshinImpact.GameTask.Recording;
+using Newtonsoft.Json.Linq;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests.Control;
 
@@ -224,5 +225,95 @@ public sealed partial class RecordingTests
         Assert.Equal(["path"], Kinds(script));
         Assert.Equal((3, 0), Last(Positions(script, script.Steps[0])));
         Assert.Null(script.Info.Warnings);
+    }
+
+    /// <summary>从第几个样本起是在另一张地图上</summary>
+    private void SetMaps(int arrival, string map)
+    {
+        for (var i = 0; i < _samples.Count; i++)
+        {
+            _samples[i] = _samples[i] with { Map = _samples[i].X is null ? null : i < arrival ? "Teyvat" : map };
+        }
+    }
+
+    private static List<string?> Maps(RecordedScript script) =>
+        script.Steps.Where(x => x.Kind == GameActionKinds.Path).Select(x => (string?)JObject.Parse(script.Paths[x.File!])["info"]!["map_name"]).ToList();
+
+    /// <summary>两张地图的点挨在一起：中间没有路可补，不能一直补下去把内存吃光</summary>
+    [Fact]
+    public void RouteCleaner_AddsNothingBetweenMaps()
+    {
+        List<TrackPoint> track = [new(0, 0, null, "Teyvat"), new(10, 0, null, "Teyvat"), new(500, 0, null, "Enkanomiya"), new(510, 0, null, "Enkanomiya")];
+
+        var route = RouteCleaner.Clean(track);
+
+        Assert.All(track, x => Assert.Contains(x, route));
+        Assert.All(route, x => Assert.InRange(x.X, x.Map == "Teyvat" ? 0 : 500, x.Map == "Teyvat" ? 10 : 510));
+        Assert.Equal(route.OrderBy(x => x.X), route);
+    }
+
+    /// <summary>只看到一个界面，关掉后已经在很远的地方，或另一张地图上：前后不能连成一条路线</summary>
+    [Theory]
+    [InlineData("Teyvat", 500)]
+    [InlineData("Enkanomiya", 30)]
+    public void MovedBehindMenu_IsNotOneRoute(string map, double x)
+    {
+        Walk(30, 0);
+        Scene(FrameScenes.Menu, 3);
+        var arrival = _samples.Count;
+        _at = (x, 0);
+        Walk(x + 30, 0);
+        SetMaps(arrival, map);
+
+        var script = Assert.Single(Build());
+
+        Assert.Equal(["path", "handoff", "path"], Kinds(script));
+        Assert.Equal(["Teyvat", map], Maps(script));
+        Assert.Equal((30, 0), Last(Positions(script, script.Steps[0])));
+    }
+
+    /// <summary>刚换到另一张地图就在打怪，开打时认没认出位置都一样：打怪的地方不接在前一张地图的路线后面</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FightRightAfterOtherMap_IsNotOneRoute(bool isLocatedAtStart)
+    {
+        Walk(30, 0);
+        var arrival = _samples.Count;
+        Stay(1, enemies: 2, located: isLocatedAtStart);
+        Stay(4, enemies: 2);
+        Stay(1, enemies: 1);
+        Walk(60, 0);
+        SetMaps(arrival, "Enkanomiya");
+
+        var script = Assert.Single(Build());
+
+        Assert.Equal(["path", "handoff", "path"], Kinds(script));
+        Assert.Equal(["Teyvat", "Enkanomiya"], Maps(script));
+        Assert.Single(script.Paths.Values, x => x.Contains("\"fight\""));
+    }
+
+    /// <summary>还没看到第一帧 AI 就动了手：不知道当时是什么画面，不出错，也不算在后面的界面里</summary>
+    [Theory]
+    [InlineData(FrameScenes.Menu)]
+    [InlineData(FrameScenes.Unknown)]
+    [InlineData(FrameScenes.Map)]
+    public void ActionsBeforeFirstFrame_AreIgnored(string scene)
+    {
+        foreach (var action in new[]
+                 {
+                     new GameAction { Kind = GameActionKinds.ClickUi, X = 500, Y = 500 }, new GameAction { Kind = GameActionKinds.Back },
+                     new GameAction { Kind = GameActionKinds.Interact }, new GameAction { Kind = GameActionKinds.Cast, Skill = "skill" }
+                 })
+        {
+            _time += 0.5;
+            Act(action);
+        }
+
+        _time += 0.5;
+        Scene(scene, 3);
+        Move(30, 0);
+
+        Assert.Equal(["path"], Kinds(Assert.Single(Build())));
     }
 }

@@ -3,10 +3,12 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.IO.Hashing;
 using System.Linq;
 using System.Text;
 using BetterGenshinImpact.Service.Control;
 using Newtonsoft.Json;
+using Vanara.PInvoke;
 
 namespace BetterGenshinImpact.GameTask.Recording;
 
@@ -148,12 +150,23 @@ internal static class ScriptPackageInspector
                          : file.Extension.Equals(extension, StringComparison.OrdinalIgnoreCase))))
             {
                 files.Add((label, file));
+                if (IsHardLinked(file))
+                {
+                    issues.Add(Issue(PackageIssueKind.Traversal, label, "它和别处的文件是同一份（硬链接），那边一改这里也跟着变。请复制一份普通文件换掉它。"));
+                }
             }
             else
             {
                 issues.Add(Issue(PackageIssueKind.FileType, label, "脚本包里不该有它，只能放 JSON、PNG 和 txt、md 说明。"));
             }
         }
+    }
+
+    /// <summary>硬链接看着是普通文件，<see cref="FileSystemInfo.LinkTarget"/> 看不出来</summary>
+    private static bool IsHardLinked(FileInfo file)
+    {
+        using var handle = File.OpenHandle(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return Kernel32.GetFileInformationByHandle(handle, out var info) && info.nNumberOfLinks > 1;
     }
 
     private static bool IsNote(string name) => Path.GetExtension(name).ToLowerInvariant() is ".txt" or ".md";
@@ -202,19 +215,29 @@ internal static class ScriptPackageInspector
     {
         using var reader = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None };
         var isComplete = false;
+        // 外面一层层的名称。数组里的值归外面那个名称，一层套一层的也一样
+        var outer = new Stack<string>();
         try
         {
-            for (string? property = null; reader.Read();)
+            for (var property = string.Empty; reader.Read();)
             {
                 // 写到一半断掉的不会报错，要看最外层有没有收尾
                 isComplete |= reader is { TokenType: JsonToken.EndObject, Depth: 0 };
-                // 数组里的值也归外面那个名称
-                property = reader.TokenType switch
+                switch (reader.TokenType)
                 {
-                    JsonToken.PropertyName => (string)reader.Value!,
-                    JsonToken.StartObject or JsonToken.EndObject or JsonToken.EndArray => null,
-                    _ => property
-                };
+                    case JsonToken.PropertyName:
+                        property = (string)reader.Value!;
+                        break;
+
+                    case JsonToken.StartObject or JsonToken.StartArray:
+                        outer.Push(property);
+                        break;
+
+                    case JsonToken.EndObject or JsonToken.EndArray:
+                        property = outer.Pop();
+                        break;
+                }
+
                 if (reader.Value is null)
                 {
                     continue;
@@ -222,10 +245,10 @@ internal static class ScriptPackageInspector
 
                 var where = reader.Path.Length > 0 ? reader.Path : "开头";
                 // 名称本身可能就是要查的内容，说位置时只说行号
-                where = PackagePrivacy.Find(where) is null ? where : $"第 {reader.LineNumber} 行";
+                where = PackagePrivacy.Find(where).Count == 0 ? where : $"第 {reader.LineNumber} 行";
                 var value = Convert.ToString(reader.Value, CultureInfo.InvariantCulture)!;
                 CheckText(value, label, where, issues);
-                if (reader.TokenType is JsonToken.PropertyName or JsonToken.Comment || property is null)
+                if (reader.TokenType is JsonToken.PropertyName or JsonToken.Comment)
                 {
                     continue;
                 }
@@ -235,7 +258,8 @@ internal static class ScriptPackageInspector
                     issues.Add(Issue(PackageIssueKind.Traversal, label, $"{where}：只能写包里的名称，不能写路径。"));
                 }
 
-                if (PackagePrivacy.IsAccountProperty(property) && value.Length > 0)
+                // 只是个开关的不算，例如 useCookie: true
+                if (value.Length > 0 && reader.TokenType != JsonToken.Boolean && outer.Append(property).Any(PackagePrivacy.IsAccountProperty))
                 {
                     issues.Add(Issue(PackageIssueKind.Personal, label, $"{where}：写着账号信息。"));
                 }
@@ -252,19 +276,14 @@ internal static class ScriptPackageInspector
         }
     }
 
-    private static void CheckText(string text, string label, string where, List<PackageIssue> issues)
-    {
-        if (PackagePrivacy.Find(text) is var (kind, problem))
-        {
-            issues.Add(Issue(kind, label, $"{where}：{problem}。"));
-        }
-    }
+    private static void CheckText(string text, string label, string where, List<PackageIssue> issues) =>
+        issues.AddRange(PackagePrivacy.Find(text).Select(x => Issue(x.Kind, label, $"{where}：{x.Problem}。")));
 
     /// <summary>文件名本身就有问题时，不在结果里再写一遍</summary>
     private static PackageIssue Issue(PackageIssueKind kind, string label, string message) =>
-        new(kind, PackagePrivacy.Find(label) is null ? label : "（名称有问题的文件）", message);
+        new(kind, PackagePrivacy.Find(label).Count == 0 ? label : "（名称有问题的文件）", message);
 
-    /// <summary>从头到尾只有画面的数据块，后面也没有多余的内容</summary>
+    /// <summary>从头到尾只有画面的数据块，IHDR 打头，每块的校验都对，后面也没有多余的内容</summary>
     private static bool IsPlainPng(ReadOnlySpan<byte> png)
     {
         if (!png.StartsWith(PngSignature))
@@ -273,11 +292,13 @@ internal static class ScriptPackageInspector
         }
 
         // 每块是长度、名称、内容、校验
-        for (png = png[PngSignature.Length..]; png.Length >= 12;)
+        var isFirst = true;
+        for (png = png[PngSignature.Length..]; png.Length >= 12; isFirst = false)
         {
             var length = BinaryPrimitives.ReadUInt32BigEndian(png);
             var name = Encoding.ASCII.GetString(png.Slice(4, 4));
-            if (length > png.Length - 12 || !ImageChunks.Contains(name))
+            if (length > png.Length - 12 || !ImageChunks.Contains(name) || isFirst != (name == "IHDR")
+                || Crc32.HashToUInt32(png.Slice(4, 4 + (int)length)) != BinaryPrimitives.ReadUInt32BigEndian(png[(8 + (int)length)..]))
             {
                 return false;
             }

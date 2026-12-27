@@ -14,6 +14,7 @@ using BetterGenshinImpact.GameTask.Model.Area;
 using BetterGenshinImpact.GameTask.Observation;
 using BetterGenshinImpact.GameTask.Recording;
 using BetterGenshinImpact.GameTask.Runtime;
+using BetterGenshinImpact.Service.Control;
 using OpenCvSharp;
 using Vanara.PInvoke;
 
@@ -46,8 +47,14 @@ internal sealed class RuntimeActionGame(
 
     private readonly GameViewport _viewport = runtime.Window.Viewport;
 
+    /// <summary>上次在哪张地图上认的位置，null 是连上游戏后还没认过</summary>
+    private string? _positionMap;
+
     /// <summary>对应的运行环境</summary>
     internal GameRuntime Runtime => runtime;
+
+    /// <summary>动作后附小图，见 <see cref="GameAction.SmallImage"/>。同一个对象会反复用，每次动作前都要设</summary>
+    internal bool SmallImages { get; set; }
 
     /// <summary>窗口大小和缩放是否相同，不同就要重新学习镜头比例</summary>
     internal bool HasSameViewport(RuntimeActionGame other)
@@ -61,7 +68,7 @@ internal sealed class RuntimeActionGame(
 
     public string? GetStopReason()
     {
-        if (!ReferenceEquals(TaskContext.Instance().Runtime, runtime) || !runtime.Window.IsAlive)
+        if (!ReferenceEquals(BgiHost.Runtime, runtime) || !runtime.Window.IsAlive)
         {
             return ActionStopReasons.GameUnavailable;
         }
@@ -147,20 +154,34 @@ internal sealed class RuntimeActionGame(
 
     public double? ReadYaw() => observer.ReadYaw(runtime);
 
-    public MapPoint? ReadPosition(string map) => observer.Read(runtime, (region, _) =>
+    public MapPoint? ReadPosition(string map)
     {
-        var method = TaskContext.Instance().Config.PathingConditionConfig.MapMatchingMethod;
+        if (map != _positionMap)
+        {
+            // 上次的位置全程序共用：换了地图、游戏重开过，都不能接着从旧位置附近认
+            Navigation.Reset();
+            _positionMap = map;
+        }
+
+        return observer.ReadRegion(runtime, region => ReadPosition(region, map));
+    }
+
+    private static MapPoint? ReadPosition(ImageRegion region, string map)
+    {
+        var method = BgiHost.Config.PathingConditionConfig.MapMatchingMethod;
         var at = Navigation.GetPositionStable(region, map, method);
         return at != default && MapManager.GetMap(map, method).ConvertImageCoordinatesToGenshinMapCoordinates(at) is { } point
             ? new MapPoint(map, point.X, point.Y)
             : null;
-    });
+    }
 
-    public IReadOnlyList<ScreenText> ReadTexts() => observer.ReadTexts(runtime);
+    public IReadOnlyList<ScreenText> ReadTexts(FrameArea? area) => observer.ReadTexts(runtime, area ?? FrameArea.Full);
 
     public ImageMatch FindImage(Mat image, FrameArea area) => observer.FindImage(runtime, image, area);
 
     public bool HasCloseButton() => observer.HasCloseButton(runtime);
+
+    public bool HasReturnButton() => observer.HasReturnButton(runtime);
 
     public byte[] ReadThumbnail() => observer.ReadThumbnail(runtime);
 
@@ -168,16 +189,21 @@ internal sealed class RuntimeActionGame(
 
     public Mat ReadGrayFrame() => observer.ReadGray(runtime, TargetTracker.FrameSize);
 
-    public GuideTrail ReadGuideTrail() => observer.ReadFrame(runtime, GuideTrail.Find);
+    public GuideTrail ReadGuideTrail(bool fromAbove) => observer.ReadFrame(runtime, frame => GuideTrail.Find(frame, fromAbove));
 
-    public IReadOnlyList<string> ReadQuestLines() => observer.ReadFrame(runtime, frame =>
-        GameFrameObserver.ReadTexts(frame, new FrameArea(QuestText.Region[0], QuestText.Region[1], QuestText.Region[2], QuestText.Region[3]))
-            .OrderBy(x => x.Top).Select(x => x.Text).ToList());
+    public Task<GameObservation> ObserveGuideAsync(GuideTrail trail, CancellationToken cancellationToken)
+    {
+        // 没走到时后面还要再附一张平视的，按两张分大小
+        return observer.ObserveAsync(runtime, FrameArea.Full, false, SmallImages ? SmallImageWidth : ImageWidth, maxImageBytes / 2, 1, TimeSpan.Zero,
+            cancellationToken, SmallImages, (frame, image) => GuideSight.Draw(frame, image, trail));
+    }
+
+    public IReadOnlyList<string> ReadQuestLines() => observer.ReadFrame(runtime, QuestText.Read);
 
     public Task<GameObservation> ObserveAsync(int imageCount, CancellationToken cancellationToken)
     {
-        var width = imageCount > 2 ? SmallImageWidth : ImageWidth;
-        return observer.ObserveAsync(runtime, FrameArea.Full, true, width, maxImageBytes / imageCount, 1, TimeSpan.Zero, cancellationToken);
+        var width = SmallImages || imageCount > 2 ? SmallImageWidth : ImageWidth;
+        return observer.ObserveAsync(runtime, FrameArea.Full, true, width, maxImageBytes / imageCount, 1, TimeSpan.Zero, cancellationToken, SmallImages);
     }
 
     public Task FightAsync(TimeSpan duration, CancellationToken cancellationToken) => BuiltInTasks.FightAsync(duration, cancellationToken);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.Service.Instance;
 using Newtonsoft.Json;
@@ -55,9 +56,13 @@ internal static class AiScriptPackage
                     Require(Folders.ContainsKey(child.Name), $"脚本包里有不认识的文件夹：{child.Name}。只能有 {string.Join("、", Folders.Keys)}。");
                     ReadFolder(child, assets);
                 }
+                else if (entry.Name.Equals(ProcessFile, StringComparison.OrdinalIgnoreCase))
+                {
+                    EnsureReadable((FileInfo)entry, entry.Name);
+                }
                 else
                 {
-                    Require(entry.Name.Equals(ProcessFile, StringComparison.OrdinalIgnoreCase) || IsNote(entry), NotAllowed(entry.Name));
+                    Require(IsNote(entry), NotAllowed(entry.Name));
                 }
             }
 
@@ -77,7 +82,8 @@ internal static class AiScriptPackage
         {
             var command = JToken.Parse(json).ToObject<AiScriptCommand>(InstanceIpcProtocol.Serializer);
             Require(command is not null, $"指令“{name}”是空的。");
-            return command!;
+            Require(command!.Params?.Any(x => x is null) != true, $"指令“{name}”的 params 里有空的。");
+            return command;
         }
         catch (JsonException exception)
         {
@@ -133,7 +139,7 @@ internal static class AiScriptPackage
 
             var label = $"{folder.Name}/{entry.Name}";
             Require(entry is FileInfo && entry.Extension.Equals(extension, StringComparison.OrdinalIgnoreCase), NotAllowed(label));
-            Require(((FileInfo)entry).Length <= MaxFileBytes, $"脚本包里的 {label} 太大，单个文件不超过 {MaxFileBytes / 1024 / 1024} MB。");
+            EnsureReadable((FileInfo)entry, label);
             Require(++count <= MaxFiles, $"脚本包的 {folder.Name} 里最多 {MaxFiles} 个文件。");
             var name = Path.GetFileNameWithoutExtension(entry.Name);
             switch (folder.Name.ToLowerInvariant())
@@ -156,8 +162,17 @@ internal static class AiScriptPackage
 
     private static bool IsNote(FileSystemInfo entry) => entry is FileInfo && entry.Extension.ToLowerInvariant() is ".txt" or ".md";
 
+    /// <summary>读之前先看是不是链接、有没有大得离谱：别人给的文件可能把内存撑满。单个脚本也用它</summary>
+    /// <param name="file">要读的文件</param>
+    /// <param name="label">提示里怎么称呼它</param>
+    internal static void EnsureReadable(FileInfo file, string label)
+    {
+        EnsureNotLink(file);
+        Require(file.Length <= MaxFileBytes, $"{label} 太大，单个文件不超过 {MaxFileBytes / 1024 / 1024} MB。");
+    }
+
     /// <summary>链接可能指到文件夹外面。网盘的占位文件不算链接</summary>
-    private static void EnsureNotLink(FileSystemInfo entry) => Require(entry.LinkTarget is null, $"脚本包里的 {entry.Name} 是一个链接，不能使用。");
+    private static void EnsureNotLink(FileSystemInfo entry) => Require(entry.LinkTarget is null, $"{entry.Name} 是一个链接，不能使用。");
 
     private static string NotAllowed(string name) => $"脚本包里有不该有的文件：{name}。只能放 JSON、PNG 和 txt、md 说明，删掉它再运行。";
 

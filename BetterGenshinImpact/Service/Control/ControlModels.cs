@@ -348,6 +348,9 @@ internal sealed record ControlFrameRequest
     /// <summary>输出图像的最大宽度</summary>
     public int MaxWidth { get; init; } = 1536;
 
+    /// <summary>压得更小，字还看得清。宽度仍由 <see cref="MaxWidth"/> 决定</summary>
+    public bool SmallImage { get; init; }
+
     /// <summary>帧数。大于 1 时把各帧拼成一张图</summary>
     public int Frames { get; init; } = 1;
 

@@ -1,27 +1,81 @@
 using System;
-using System.Threading;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Recognition.OCR.Paddle;
 using BetterGenshinImpact.Core.Recognition.ONNX;
 using Microsoft.Extensions.DependencyInjection;
+using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.Observation;
 
 /// <summary>
 /// 动作读画面文字专用的识别模型，固定用 V6，不跟随游戏语言设置。
 /// 默认的 V4 模型读不出假名和“願”“認”等字，用户忘了切换游戏语言时会漏拦消耗资源的按钮。
-/// 第一次用到时才加载，没有用 MCP 操控过就不占内存
+/// 第一次用到时才加载，没有用 MCP 操控过就不占内存；用户改了识字模型的设置，或退出程序时放掉
 /// </summary>
 internal static class ScreenTextOcr
 {
-    /// <summary>加载失败时不缓存异常，下次再试。失败时动作不会执行</summary>
-    private static readonly Lazy<IOcrService> Own = new(
-        () => new PaddleOcrService(App.ServiceProvider.GetRequiredService<BgiOnnxFactory>(), PaddleOcrService.PaddleOcrModelType.V6),
-        LazyThreadSafetyMode.PublicationOnly);
+    /// <summary>读的时候模型正好被放掉，一共试这么多次</summary>
+    private const int MaxTries = 3;
 
-    /// <summary>用户本来就选了 V6 时直接共用，不重复加载</summary>
-    internal static IOcrService Service =>
+    private static readonly ReloadableOcr Own = new(() =>
+        new PaddleOcrService(App.ServiceProvider.GetRequiredService<BgiOnnxFactory>(), PaddleOcrService.PaddleOcrModelType.V6));
+
+    /// <summary>用户本来就选了 V6 时直接共用官方那份，不重复加载</summary>
+    private static IOcrService Service =>
         App.ServiceProvider.GetRequiredService<OcrFactory>().ActiveModelType == PaddleOcrService.PaddleOcrModelType.V6
             ? OcrFactory.Paddle
-            : Own.Value;
+            : Own.Get();
+
+    internal static OcrResult Read(Mat image) => Retry(() => Service.OcrResult(image));
+
+    /// <summary>
+    /// 用户在设置里换识字模型或游戏语言时，官方会当场放掉旧的那份，手里正拿着它的就会报“已释放”。
+    /// 重新取一份再读就行，不能让一次动作因此失败
+    /// </summary>
+    internal static T Retry<T>(Func<T> read)
+    {
+        for (var i = 1; ; i++)
+        {
+            try
+            {
+                return read();
+            }
+            catch (ObjectDisposedException) when (i < MaxTries)
+            {
+            }
+        }
+    }
+
+    /// <summary>放掉自己加载的那份，下次要用时再加载</summary>
+    internal static void Unload() => Own.Unload();
+}
+
+/// <summary>
+/// 用到时才加载、随时可以放掉的识字服务。几个线程同时第一次用也只加载一份；加载失败不记住，下次再试
+/// </summary>
+internal sealed class ReloadableOcr(Func<IOcrService> load)
+{
+    private readonly object _lock = new();
+    private IOcrService? _service;
+
+    internal IOcrService Get()
+    {
+        lock (_lock)
+        {
+            return _service ??= load();
+        }
+    }
+
+    /// <summary>正在读的那一次会读完再放</summary>
+    internal void Unload()
+    {
+        IOcrService? old;
+        lock (_lock)
+        {
+            old = _service;
+            _service = null;
+        }
+
+        (old as IDisposable)?.Dispose();
+    }
 }

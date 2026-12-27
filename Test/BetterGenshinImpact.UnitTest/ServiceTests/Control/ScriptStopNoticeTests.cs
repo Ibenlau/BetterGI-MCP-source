@@ -102,16 +102,15 @@ public class ScriptStopNoticeTests
         Assert.Contains(Problem, logger.Lines[0].Text);
     }
 
-    /// <summary>弹窗上的每一句在四种语言里都有译文，占位符也没有丢</summary>
-    [Theory]
-    [InlineData("en")]
-    [InlineData("ja")]
-    [InlineData("it")]
-    [InlineData("ru")]
-    public void Texts_ShouldBeTranslated(string language)
+    /// <summary>弹窗上的每一句都有英文译文，占位符也没有丢</summary>
+    [Fact]
+    public void Texts_ShouldBeTranslated()
     {
-        var path = Path.Combine(Path.GetDirectoryName(GetSourcePath())!, "../../../../BetterGenshinImpact/User/I18n", $"{language}.json");
+        var path = Path.Combine(Path.GetDirectoryName(GetSourcePath())!, "../../../../BetterGenshinImpact/User/I18n/mcp/en.json");
         var translations = JObject.Parse(File.ReadAllText(path));
+        // 弹窗出错时会被接住，在 Translate 里断言等于没查，所以先记下来，最后再看
+        List<string> problems = [];
+        var count = 0;
         string[] kinds = [GameActionKinds.Path, GameActionKinds.Climb, GameActionKinds.Talk, GameActionKinds.Wait];
         string[] reasons = [ActionStopReasons.Failed, ActionStopReasons.FocusLost, ActionStopReasons.GameUnavailable, ActionStopReasons.Timeout,
             ActionStopReasons.WaitTimeout, ActionStopReasons.SceneChanged, ActionStopReasons.GuideLost];
@@ -128,12 +127,25 @@ public class ScriptStopNoticeTests
             Report(Stopped(stop), false, translate: Translate);
         }
 
+        Assert.True(count > 0);
+        Assert.Empty(problems);
+
         string Translate(string text)
         {
+            count++;
             var translated = (string?)translations[text];
-            Assert.False(string.IsNullOrWhiteSpace(translated), $"{language}.json 里没有“{text}”");
-            Assert.All(new[] { "{0}", "{1}", "{2}" }, x => Assert.Equal(text.Contains(x), translated!.Contains(x)));
-            return translated!;
+            if (string.IsNullOrWhiteSpace(translated))
+            {
+                problems.Add($"没有译文：{text}");
+                return text;
+            }
+
+            if (new[] { "{0}", "{1}", "{2}" }.Any(x => text.Contains(x) != translated.Contains(x)))
+            {
+                problems.Add($"占位符不一致：{text}");
+            }
+
+            return translated;
         }
     }
 

@@ -28,7 +28,7 @@ public class FrameStateReaderTests
     public void ReadYaw_ShouldFollowViewSectorOnMiniMap(int compass)
     {
         // 个别随机纹理会让算法误判，取多种纹理的中位数；这里要验证的是方向约定
-        var reader = new FrameStateReader();
+        using var reader = new FrameStateReader();
         var differences = new List<double>();
         for (var seed = 1; seed <= 9; seed++)
         {
@@ -40,6 +40,30 @@ public class FrameStateReaderTests
 
         differences.Sort();
         Assert.InRange(differences[4], -3, 3);
+    }
+
+    /// <summary>小地图太小或不完整时读不出朝向，不能连带别的状态也读不出来</summary>
+    [Theory]
+    [InlineData(1280, 720)]
+    [InlineData(1920, 100)]
+    public void ReadYaw_ShouldGiveUpOnSmallFrame(int width, int height)
+    {
+        using var frame = new Mat(height, width, MatType.CV_8UC3, Scalar.Black);
+        using var reader = new FrameStateReader();
+        Assert.Null(reader.ReadYaw(frame));
+    }
+
+    /// <summary>控制口关掉后，还没收尾的请求可能再来读一次：当作看不清，不能去碰已经放掉的内存</summary>
+    [Fact]
+    public void ReadYaw_ShouldGiveUpAfterDispose()
+    {
+        using var frame = CreateFrameWithMiniMap(60, 1);
+        var reader = new FrameStateReader();
+        Assert.NotNull(reader.ReadYaw(frame));
+
+        reader.Dispose();
+
+        Assert.Null(reader.ReadYaw(frame));
     }
 
     [Theory]
@@ -118,6 +142,80 @@ public class FrameStateReaderTests
 
         var slots = rects.Select((x, i) => found.Contains(i + 1) ? x : default).ToList();
         Assert.Equal(expected, FrameStateReader.FindActiveSlotByColor(gray, slots, 1));
+    }
+
+    /// <summary>亮背景：编号块透出后面的画面。只有明确没有纯白的才算出战，介于两者之间的不猜</summary>
+    [Theory]
+    // 出战角色编号块的底色、其中纯白的行数（共 17 行）、画面比例、期望结果
+    [InlineData(120, 0, 1, 2)]
+    [InlineData(235, 0, 1, 2)] // 天空很亮，但不是纯白
+    [InlineData(250, 0, 1, null)] // 整块透成纯白，和待命的分不清
+    [InlineData(200, 2, 1, null)] // 透出一条云，约占一成
+    [InlineData(235, 0, 2 / 3d, 2)] // 1280×720
+    public void FindActiveSlotByColor_ShouldNotGuessOnBrightBackground(int active, int whiteRows, double scale, int? expected)
+    {
+        using var gray = new Mat((int)(1080 * scale), (int)(1920 * scale), MatType.CV_8UC1, new Scalar(230));
+        var slots = Enumerable.Range(0, 4)
+            .Select(x => new Rect((int)(1860 * scale), (int)((200 + 91 * x) * scale), (int)(16 * scale), (int)(17 * scale))).ToList();
+        for (var i = 0; i < slots.Count; i++)
+        {
+            Cv2.Rectangle(gray, slots[i], i == 1 ? new Scalar(active) : Scalar.White, -1);
+        }
+
+        if (whiteRows > 0)
+        {
+            Cv2.Rectangle(gray, slots[1] with { Height = whiteRows }, Scalar.White, -1);
+        }
+
+        slots[1] = default;
+        Assert.Equal(expected, FrameStateReader.FindActiveSlotByColor(gray, slots, scale));
+    }
+
+    [Theory]
+    [InlineData(200, 70)] // 间距不对，认到的不是编号
+    [InlineData(200, 110)]
+    [InlineData(850, 91)] // 推算出来的位置超出画面
+    public void FindActiveSlotByColor_ShouldRejectWrongLayout(int top, int distance)
+    {
+        using var gray = new Mat(1080, 1920, MatType.CV_8UC1, new Scalar(120));
+        List<Rect> slots = [new Rect(1860, top, 16, 17), new Rect(1860, top + distance, 16, 17), default, default];
+        Cv2.Rectangle(gray, slots[0], Scalar.White, -1);
+        Assert.Null(FrameStateReader.FindActiveSlotByColor(gray, slots, 1));
+    }
+
+    /// <summary>窗口较小时，编号的间距按比例缩小</summary>
+    [Theory]
+    [InlineData(2 / 3d, 2)]
+    [InlineData(1, null)]
+    public void FindActiveSlot_ShouldFollowScale(double scale, int? expected)
+    {
+        var slots = new[] { 1, 0, 3, 4 }.Select(x => x == 0 ? default : new Rect(1240, 133 + 61 * (x - 1) - 5, 10, 10)).ToList();
+        Assert.Equal(expected, FrameStateReader.FindActiveSlot(new Rect(1133, 133 + 61 - 4, 8, 8), slots, scale));
+    }
+
+    /// <summary>半透明的剧情后面透着画面，不能当成纯色的加载画面</summary>
+    [Fact]
+    public void IsSolidBackground_ShouldRejectTranslucentStory()
+    {
+        using var frame = new Mat(1080, 1920, MatType.CV_8UC3, new Scalar(30, 30, 30));
+        // 压暗以后，背景里的明暗差别还在
+        Cv2.Rectangle(frame, new Rect(0, 0, 1920, 400), new Scalar(55, 50, 45), -1);
+        Cv2.PutText(frame, "STORY STORY STORY", new Point(700, 540), HersheyFonts.HersheySimplex, 1.2, Scalar.White, 2);
+        Assert.False(FrameStateReader.IsSolidBackground(frame, out _));
+    }
+
+    /// <summary>提交道具的界面只有“取消”“交付”两个白色按钮，要并排才算</summary>
+    [Theory]
+    [InlineData(620, 760, 1010, 760, 1920, 1080, true)]
+    [InlineData(620, 760, 1010, 768, 1920, 1080, true)] // 模板匹配差几像素
+    [InlineData(413, 507, 673, 507, 1280, 720, true)]
+    [InlineData(1010, 760, 1010, 760, 1920, 1080, false)] // 两个模板命中同一个按钮
+    [InlineData(1010, 760, 620, 760, 1920, 1080, false)] // 左右反了
+    [InlineData(620, 300, 1010, 760, 1920, 1080, false)] // 不在同一行
+    public void IsButtonPair_ShouldRequireSideBySide(int cancelX, int cancelY, int confirmX, int confirmY, int width, int height, bool expected)
+    {
+        Rect cancel = new(cancelX, cancelY, 40, 40), confirm = new(confirmX, confirmY, 40, 40);
+        Assert.Equal(expected, FrameStateReader.IsButtonPair(cancel, confirm, new Size(width, height)));
     }
 
     /// <summary>

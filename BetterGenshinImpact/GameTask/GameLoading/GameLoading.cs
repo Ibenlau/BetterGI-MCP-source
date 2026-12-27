@@ -45,6 +45,7 @@ public class GameLoadingTrigger : ITaskTrigger
 
     private DateTime _prevExecuteTime = DateTime.MinValue;
     private DateTime _prevButtonCheckTime = DateTime.MinValue;
+    private DateTime _prevEnterClickTime = DateTime.MinValue;
 
     /// <summary>
     /// 实例在启动截图器时创建，5 分钟计时从这里开始
@@ -68,29 +69,28 @@ public class GameLoadingTrigger : ITaskTrigger
 
     public void OnCapture(CaptureContent content)
     {
-        // 2s 一次
-        if ((DateTime.Now - _prevExecuteTime).TotalMilliseconds <= 2000)
-        {
-            // “点击进入”每 2 秒明暗一轮，只有最亮的一小段认得出。也 2 秒看一次会一直碰上暗的时候，所以中间补看按钮
-            if (_config.EnhancedEnterGameEnabled && (DateTime.Now - _prevButtonCheckTime).TotalMilliseconds >= 300)
-            {
-                _prevButtonCheckTime = DateTime.Now;
-                if (TryClickEnterGame(content))
-                {
-                    _prevExecuteTime = DateTime.Now; // 点过后照旧隔 2 秒再看
-                }
-            }
-
-            return;
-        }
-
-        _prevExecuteTime = DateTime.Now;
         // 5min 后自动停止
         if ((DateTime.Now - _triggerStartTime).TotalMinutes >= 5)
         {
             _finished = true;
             return;
         }
+
+        // 2s 一次
+        if ((DateTime.Now - _prevExecuteTime).TotalMilliseconds <= 2000)
+        {
+            // “点击进入”每 2 秒明暗一轮，只有最亮的一小段认得出。也 2 秒看一次会一直碰上暗的时候，所以中间补看按钮。
+            // 补看不能动 2 秒的计时，不然按钮一直认得出时，下面判断进没进游戏的永远轮不到
+            if (_config.EnhancedEnterGameEnabled && (DateTime.Now - _prevButtonCheckTime).TotalMilliseconds >= 300)
+            {
+                _prevButtonCheckTime = DateTime.Now;
+                TryClickEnterGame(content);
+            }
+
+            return;
+        }
+
+        _prevExecuteTime = DateTime.Now;
         
         // 成功进入游戏判断    
         if (Bv.IsInMainUi(content.CaptureRectArea) || Bv.IsInAnyClosableUi(content.CaptureRectArea) || Bv.IsInDomain(content.CaptureRectArea))
@@ -212,10 +212,15 @@ public class GameLoadingTrigger : ITaskTrigger
     }
 
     /// <summary>
-    /// 认到进入游戏的按钮就点，点了返回 true
+    /// 认到进入游戏的按钮就点，点了返回 true。有补看时，刚点过的 2 秒内不再点，也返回 true
     /// </summary>
     private bool TryClickEnterGame(CaptureContent content)
     {
+        if (_config.EnhancedEnterGameEnabled && (DateTime.Now - _prevEnterClickTime).TotalMilliseconds <= 2000)
+        {
+            return true;
+        }
+
         // 官服流程：先识别并点击顶号或切号的后一次“进入游戏”弹窗按钮
         if (!IsBili)
         {
@@ -223,6 +228,7 @@ public class GameLoadingTrigger : ITaskTrigger
             if (!extraEnterGameBtn.IsEmpty())
             {
                 extraEnterGameBtn.Click();
+                _prevEnterClickTime = DateTime.Now;
                 return true;
             }
         }
@@ -240,6 +246,7 @@ public class GameLoadingTrigger : ITaskTrigger
             }
 
             InputHub.Background.Mouse.LeftButtonClick();
+            _prevEnterClickTime = DateTime.Now;
             biliLoginClicked = true;
             return true;
         }

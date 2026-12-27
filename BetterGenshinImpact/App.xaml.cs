@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -172,8 +173,7 @@ public partial class App : Application
                 services.AddHostedService(sp => sp.GetRequiredService<InstanceService>());
                 // App Host
                 services.AddHostedService<ApplicationHostService>();
-                // MCP 控制口，排在主界面之后启动，开始接受请求时界面已经就绪
-                services.AddHostedService<Service.Control.ControlService>();
+                services.AddMcpControl();
                 // Page resolver service
                 services.AddSingleton<INavigationService, NavigationService>();
                 services.AddSingleton<IUpdateService, UpdateService>();
@@ -205,7 +205,6 @@ public partial class App : Application
                 services.AddView<MapPathingPage, MapPathingViewModel>();
                 services.AddView<OneDragonFlowPage, OneDragonFlowViewModel>();
                 services.AddView<MusicPage, MusicPageViewModel>();
-                services.AddView<McpPage, McpPageViewModel>();
                 services.AddSingleton<PathingConfigViewModel>();
                 services.AddSingleton<IBannerImageService, BannerImageService>();
                 services.AddTransient<WebImageInputViewModel>();
@@ -469,9 +468,21 @@ public partial class App : Application
 
     private static bool IsV8EngineReleasedException(Exception? ex)
     {
+        if (ex is AggregateException ae)
+        {
+            var innerExceptions = ae.Flatten().InnerExceptions;
+            return innerExceptions.Count > 0 && innerExceptions.All(IsV8EngineReleasedException);
+        }
+
         while (ex != null)
         {
             if (ex.Message?.Contains("V8 object has been released") == true)
+            {
+                return true;
+            }
+
+            if (ex is ObjectDisposedException ode
+                && ode.ObjectName?.StartsWith("Microsoft.ClearScript.V8.") == true)
             {
                 return true;
             }

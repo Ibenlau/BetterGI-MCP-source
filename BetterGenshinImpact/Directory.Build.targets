@@ -1,0 +1,25 @@
+<Project>
+
+	<!-- 增强版自己的编译设置，放在这里就不用改上游的 BetterGenshinImpact.csproj。它在 csproj 之后导入 -->
+
+	<!-- MSBuild 只导入离项目最近的一份，上层以后有了同名文件也要照样生效 -->
+	<PropertyGroup>
+		<ParentDirectoryBuildTargets>$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))</ParentDirectoryBuildTargets>
+	</PropertyGroup>
+	<Import Project="$(ParentDirectoryBuildTargets)" Condition="'$(ParentDirectoryBuildTargets)' != ''" />
+
+	<!-- 发包时加 -p:ForkRelease=true，更新源改为自己的发布页，见 Service/ForkUpdateSource.cs -->
+	<PropertyGroup Condition="'$(ForkRelease)' == 'true'">
+		<DefineConstants>$(DefineConstants);FORK_RELEASE</DefineConstants>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<None Update="GameTask\Recording\Assets\avatar_body.json">
+			<CopyToOutputDirectory>Always</CopyToOutputDirectory>
+		</None>
+		<None Update="GameTask\I18n\mcp\*.json">
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</None>
+	</ItemGroup>
+
+</Project>

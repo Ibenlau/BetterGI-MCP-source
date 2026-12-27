@@ -38,7 +38,7 @@ public sealed class SampleLocatorTests : IDisposable
         {
             _x += step;
             using var miniMap = FakeMap.Draw(_x, view, map);
-            Assert.Null(_miniMaps.Save(_time, miniMap));
+            _miniMaps.Save(_time, miniMap);
             _walked[_time] = _x;
             Add(FrameScenes.World);
         }
@@ -66,7 +66,7 @@ public sealed class SampleLocatorTests : IDisposable
     private void LocateAll(params (string Name, FakeMap Map)[] others)
     {
         var maps = others.Prepend((Name: "Teyvat", Map: _map)).ToDictionary(x => x.Name, x => x.Map);
-        var locator = new SampleLocator([.. maps.Keys], name => new GameLocator(name, maps[name], (_, _) => true), _miniMaps, NullLogger.Instance);
+        using var locator = new SampleLocator([.. maps.Keys], name => new GameLocator(name, maps[name], (_, _) => true), _miniMaps, NullLogger.Instance);
         _samples.ForEach(x => locator.Add(x));
         locator.Complete();
         Assert.Equal(locator.Positions.Count, locator.Positions.Select(x => x.T).Distinct().Count());
@@ -219,13 +219,37 @@ public sealed class SampleLocatorTests : IDisposable
         AssertFoundExcept(hidden);
     }
 
+    /// <summary>站在认不出的地方不动，一直是同一张图：整张地图只找一次，不能每个样本都找。走开以后照样认</summary>
+    [Fact]
+    public void StandingStill_IsSearchedOnce()
+    {
+        Teleport(3000);
+        using (var hidden = FakeMap.Draw(3000, MiniMapView.Hidden))
+        {
+            _miniMaps.Save(_time, hidden);
+        }
+
+        for (var (i, first) = (0, _time); i < 400; i++)
+        {
+            Add(FrameScenes.World);
+            _samples[^1] = _samples[^1] with { MiniMap = i == 0 ? null : first };
+        }
+
+        Walk(20);
+
+        LocateAll();
+
+        AssertFoundExcept([]);
+        Assert.True(_map.GlobalMatches <= 4, $"整图匹配了 {_map.GlobalMatches} 次");
+    }
+
     /// <summary>有一张地图加载不了，不影响别的</summary>
     [Fact]
     public void BrokenMap_IsSkipped()
     {
         Walk(100, map: 2);
         var maps = new Dictionary<string, FakeMap> { ["Teyvat"] = _map, ["Enkanomiya"] = new(2) };
-        var locator = new SampleLocator(["Teyvat", "TheChasm", "Enkanomiya"], name => new GameLocator(name, maps[name], (_, _) => true), _miniMaps, NullLogger.Instance);
+        using var locator = new SampleLocator(["Teyvat", "TheChasm", "Enkanomiya"], name => new GameLocator(name, maps[name], (_, _) => true), _miniMaps, NullLogger.Instance);
 
         _samples.ForEach(x => locator.Add(x));
         locator.Complete();
@@ -271,15 +295,32 @@ public sealed class SampleLocatorTests : IDisposable
         var miniMaps = new MiniMapStore(_folder, () => free);
         using var miniMap = FakeMap.Draw(1234, MiniMapView.Clear);
 
-        Assert.NotNull(miniMaps.Save(1, miniMap));
+        miniMaps.Save(1, miniMap);
+        Assert.NotNull(miniMaps.Problem);
         Assert.True(miniMaps.Contains(1));
         Assert.True(miniMaps.UnsavedBytes > 0);
         Assert.False(Directory.Exists(_folder));
 
         free = long.MaxValue;
-        Assert.Null(miniMaps.Flush());
+        Assert.True(miniMaps.Flush());
+        Assert.Null(miniMaps.Problem);
         Assert.Equal(0, miniMaps.UnsavedBytes);
         using var loaded = new MiniMapStore(_folder).Load(1);
+        Assert.Equal(1234, _map.GetMiniMapPosition(loaded).X);
+    }
+
+    /// <summary>以前录的存成 PNG，照样能读、能重新认</summary>
+    [Fact]
+    public void OldPng_IsStillReadable()
+    {
+        using var miniMap = FakeMap.Draw(1234, MiniMapView.Clear);
+        Directory.CreateDirectory(_folder);
+        Cv2.ImEncode(".png", miniMap, out var png);
+        File.WriteAllBytes(Path.Combine(_folder, "00012.25.png"), png);
+
+        Assert.True(_miniMaps.Contains(12.25));
+        Assert.False(_miniMaps.Contains(12.5));
+        using var loaded = _miniMaps.Load(12.25);
         Assert.Equal(1234, _map.GetMiniMapPosition(loaded).X);
     }
 
@@ -291,7 +332,8 @@ public sealed class SampleLocatorTests : IDisposable
         try
         {
             using var miniMap = FakeMap.Draw(1234, MiniMapView.Clear);
-            Assert.NotNull(_miniMaps.Save(1, miniMap));
+            _miniMaps.Save(1, miniMap);
+            Assert.NotNull(_miniMaps.Problem);
             using var loaded = _miniMaps.Load(1);
             Assert.Equal(1234, _map.GetMiniMapPosition(loaded).X);
         }
@@ -300,7 +342,7 @@ public sealed class SampleLocatorTests : IDisposable
             File.Delete(_folder);
         }
 
-        Assert.Null(_miniMaps.Flush());
+        Assert.True(_miniMaps.Flush());
         Assert.True(File.Exists(Assert.Single(Directory.GetFiles(_folder))));
     }
 }

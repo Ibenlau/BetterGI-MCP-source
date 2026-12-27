@@ -1,8 +1,11 @@
+using System.Buffers.Binary;
+using System.IO.Hashing;
 using System.Text;
 using BetterGenshinImpact.GameTask.Actions;
 using BetterGenshinImpact.GameTask.Recording;
 using BetterGenshinImpact.Service.Control;
 using OpenCvSharp;
+using Vanara.PInvoke;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests.Control;
 
@@ -58,6 +61,30 @@ public sealed class RecordingPackageTests : IDisposable
         Assert.Empty(ScriptPackageInspector.Inspect(_package));
     }
 
+    /// <summary>网址里的 /home/、/users/ 不是这台电脑上的；只是个开关的，名称像凭据也不算</summary>
+    [Fact]
+    public void WebAddress_IsNotALocalPath()
+    {
+        Write("说明.md", "见 https://example.com/home/page?a=1、http://example.com/users/a/b，还有 https://www.example.com/@someone");
+        Write("paths/a.json", """{"positions":[1],"useCookie":true}""");
+        Assert.Empty(ScriptPackageInspector.Inspect(_package));
+
+        Write("说明.md", "见https://example.com/a，放在/home/someone/a");
+        Assert.Equal([PackageIssueKind.LocalPath], Kinds());
+    }
+
+    /// <summary>同一处有好几类时一次都说出来，不用改一类查一遍</summary>
+    [Fact]
+    public void EveryKind_IsReportedAtOnce()
+    {
+        Write("说明.txt", @"C:\Tools\..\a.json，加 123456789，电话 138-0000-0000");
+
+        var issues = ScriptPackageInspector.Inspect(_package);
+
+        Assert.Equal([PackageIssueKind.LocalPath, PackageIssueKind.Traversal, PackageIssueKind.Personal, PackageIssueKind.Personal], issues.Select(x => x.Kind));
+        Assert.All(issues, x => Assert.Equal("说明.txt", x.File));
+    }
+
     [Theory]
     [InlineData("run.exe")]
     [InlineData("main.js")]
@@ -90,6 +117,36 @@ public sealed class RecordingPackageTests : IDisposable
         Assert.All(issues, x => Assert.Equal(PackageIssueKind.FileType, x.Kind));
     }
 
+    /// <summary>每一块都是认得的，但先后不对、多出一块开头，或内容改过没重算校验，都不是正常存出来的图</summary>
+    [Fact]
+    public void ForgedPng_IsRejected()
+    {
+        var png = File.ReadAllBytes(Path.Combine(_package, "templates", "图标.png"));
+        var (signature, header, rest) = (png[..8], png[8..33], png[33..]);
+        byte[] touched = [.. png];
+        touched[^20] ^= 1; // 画面数据里
+        Write("templates/没有开头.png", [.. signature, .. rest]);
+        Write("templates/开头在后.png", [.. signature, .. Chunk("gAMA", [0, 0, 177, 143]), .. header, .. rest]);
+        Write("templates/两个开头.png", [.. signature, .. header, .. header, .. rest]);
+        Write("templates/改过.png", touched);
+        Write("templates/正常.png", [.. signature, .. header, .. Chunk("gAMA", [0, 0, 177, 143]), .. rest]);
+
+        var issues = ScriptPackageInspector.Inspect(_package);
+
+        Assert.Equal(["templates/两个开头.png", "templates/开头在后.png", "templates/改过.png", "templates/没有开头.png"], issues.Select(x => x.File).Order(StringComparer.Ordinal));
+        Assert.All(issues, x => Assert.Equal(PackageIssueKind.FileType, x.Kind));
+
+        static byte[] Chunk(string name, byte[] content)
+        {
+            var chunk = new byte[content.Length + 12];
+            BinaryPrimitives.WriteInt32BigEndian(chunk, content.Length);
+            Encoding.ASCII.GetBytes(name).CopyTo(chunk, 4);
+            content.CopyTo(chunk, 8);
+            BinaryPrimitives.WriteUInt32BigEndian(chunk.AsSpan(content.Length + 8), Crc32.HashToUInt32(chunk.AsSpan(4, content.Length + 4)));
+            return chunk;
+        }
+    }
+
     [Theory]
     [InlineData(@"脚本在 C:\Tools\a.json", PackageIssueKind.LocalPath)]
     [InlineData("d:/games/a.json", PackageIssueKind.LocalPath)]
@@ -104,6 +161,11 @@ public sealed class RecordingPackageTests : IDisposable
     [InlineData("联系 someone@example.com", PackageIssueKind.Personal)]
     [InlineData("QQ群 12345", PackageIssueKind.Personal)]
     [InlineData("ltoken_v2=abcdefgh", PackageIssueKind.Personal)]
+    [InlineData("ltmid_v2=abcdefgh", PackageIssueKind.Personal)]
+    [InlineData("account_id_v2=1234567", PackageIssueKind.Personal)]
+    [InlineData("login_ticket: abcdefgh", PackageIssueKind.Personal)]
+    [InlineData("Bearer " + "abcdefgh12345678", PackageIssueKind.Personal)]
+    [InlineData("https://user:" + "pass@localhost/a", PackageIssueKind.Personal)]
     public void Leak_IsFoundWhereverItIs(string text, object kind)
     {
         // 说明文字、转义过的 JSON 文字、JSON 名称、注释，哪里都查
@@ -124,6 +186,14 @@ public sealed class RecordingPackageTests : IDisposable
     [InlineData("""{"positions":[1],"uid":12345678}""", PackageIssueKind.Personal)]
     [InlineData("""{"positions":[1],"n":123456789}""", PackageIssueKind.Personal)]
     [InlineData("""{"positions":[1],"nickname":["某人"]}""", PackageIssueKind.Personal)]
+    [InlineData("""{"positions":[1],"nickname":[[1.5],"某人"]}""", PackageIssueKind.Personal)]
+    [InlineData("""{"positions":[1],"cookie":{"a":[{"value":"abc"}]}}""", PackageIssueKind.Personal)]
+    [InlineData("""{"positions":[1],"api_key":"abc"}""", PackageIssueKind.Personal)]
+    [InlineData("""{"positions":[1],"accessToken":"abc"}""", PackageIssueKind.Personal)]
+    [InlineData("""{"positions":[1],"clientSecret":"abc"}""", PackageIssueKind.Personal)]
+    [InlineData("""{"positions":[1],"ltuid_v2":123}""", PackageIssueKind.Personal)]
+    [InlineData("""{"positions":[1],"cookie_token_v2":"abc"}""", PackageIssueKind.Personal)]
+    [InlineData("""{"positions":[1],"account_id_v2":123}""", PackageIssueKind.Personal)]
     [InlineData("""{"steps":[{"kind":"path","file":"sub/a"}]}""", PackageIssueKind.Traversal)]
     [InlineData("""{"positions":[1]""", PackageIssueKind.Unreadable)]
     [InlineData("", PackageIssueKind.Unreadable)]
@@ -187,5 +257,20 @@ public sealed class RecordingPackageTests : IDisposable
         Assert.True(Directory.Exists(link));
         Assert.Equal([PackageIssueKind.Traversal], Kinds());
         Directory.Delete(link);
+    }
+
+    /// <summary>硬链接看着是普通文件，其实和外面的是同一份</summary>
+    [Fact]
+    public void HardLink_IsRejected()
+    {
+        var outside = Path.Combine(_root, "outside.json");
+        File.WriteAllText(outside, """{"positions":[1]}""");
+        Assert.True(Kernel32.CreateHardLink(Path.Combine(_package, "paths", "a.json"), outside));
+
+        var issue = Assert.Single(ScriptPackageInspector.Inspect(_package));
+        Assert.Equal((PackageIssueKind.Traversal, "paths/a.json"), (issue.Kind, issue.File));
+
+        File.Delete(outside); // 只剩这一份就没事了
+        Assert.Empty(ScriptPackageInspector.Inspect(_package));
     }
 }

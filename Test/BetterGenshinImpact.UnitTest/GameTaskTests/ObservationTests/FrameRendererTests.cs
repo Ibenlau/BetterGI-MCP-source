@@ -121,6 +121,31 @@ public class FrameRendererTests
         using var flat = new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Gray);
         FrameRenderer.EncodeJpeg(flat, 700_000, out size);
         Assert.Equal(new Size(1920, 1080), size);
+
+        // 小图只降质量，不改尺寸
+        using var part = new Mat(noise, new Rect(0, 0, 640, 360));
+        var small = FrameRenderer.EncodeJpeg(part, 700_000, out size, small: true);
+        Assert.Equal(new Size(640, 360), size);
+        Assert.True(small.Length < FrameRenderer.EncodeJpeg(part, 700_000, out _).Length);
+    }
+
+    /// <summary>画到一半出错时要照实抛出，传进来的图还能接着用</summary>
+    [Fact]
+    public void Failures_ShouldBeReported_AndLeaveInputsUsable()
+    {
+        using var noise = new Mat(256, 256, MatType.CV_8UC3);
+        Cv2.Randu(noise, Scalar.Black, Scalar.White);
+        Assert.Throws<InvalidDataException>(() => FrameRenderer.EncodeJpeg(noise, 100, out _));
+        Assert.Equal(new Size(256, 256), noise.Size());
+
+        // 第二张没有时刻
+        Assert.Throws<ArgumentOutOfRangeException>(() => FrameRenderer.RenderSheet([noise, noise], new List<double> { 0 }));
+        Assert.Equal(new Size(256, 256), noise.Size());
+
+        // 不是图像的数据缩放不了
+        using var numbers = new Mat(1080, 1920, MatType.CV_32SC1, Scalar.Black);
+        Assert.ThrowsAny<Exception>(() => FrameRenderer.Render(numbers, FrameArea.Full, 1536, grid: false));
+        Assert.Equal(new Size(1920, 1080), numbers.Size());
     }
 
     [Theory]
@@ -133,6 +158,21 @@ public class FrameRendererTests
     public void FrameArea_ShouldValidateBounds(int left, int top, int right, int bottom, bool valid)
     {
         Assert.Equal(valid, new FrameArea(left, top, right, bottom).IsValid);
+    }
+
+    /// <summary>缩得很小的画面、贴着边的区域，也不能切到画面外面</summary>
+    [Theory]
+    [InlineData(1920, 1080)]
+    [InlineData(33, 19)]
+    [InlineData(1, 1)]
+    public void FrameArea_ShouldStayInsideImage(int width, int height)
+    {
+        foreach (var area in new[] { FrameArea.Full, new FrameArea(980, 980, 1000, 1000), new FrameArea(0, 0, 20, 20), new FrameArea(1000, 1000, 1000, 1000), new FrameArea(-50, 990, 1200, 1300) })
+        {
+            var rect = area.ToPixels(width, height);
+            Assert.Equal(rect, rect & new Rect(0, 0, width, height));
+            Assert.True(rect is { Width: > 0, Height: > 0 });
+        }
     }
 
     private static bool IsHorizontalLine(Mat image, Mat plain, int row)
