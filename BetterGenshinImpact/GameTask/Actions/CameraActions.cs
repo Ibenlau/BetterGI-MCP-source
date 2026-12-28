@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using BetterGenshinImpact.GameTask.Observation;
+using OpenCvSharp;
 
 namespace BetterGenshinImpact.GameTask.Actions;
 
@@ -91,20 +94,33 @@ internal sealed class CameraActions(IActionGame game)
         }
     }
 
-    /// <summary>每转 60 度截一张图，转完回到原来的方向</summary>
+    /// <summary>每转 60 度截一格，拼成一张图，每格标着方位。转完回到原来的方向</summary>
     internal async Task LookAroundAsync(ActionGuard guard, GameActionOutcome outcome)
     {
         const int count = 6;
-        for (var i = 0; i < count; i++)
+        var tiles = new List<Mat>();
+        var yaws = new List<double?>();
+        try
         {
-            // 画面的横向视野约 70 度，相邻两张会有少许重叠
-            outcome.Images.Add(new GameActionImage("around", await game.ObserveAsync(count, guard.Token).ConfigureAwait(false)));
-            await LookAsync(360.0 / count, null, null, guard, outcome).ConfigureAwait(false);
-            await guard.DelayAsync(ActionTools.SettleDuration).ConfigureAwait(false);
-        }
+            for (var i = 0; i < count; i++)
+            {
+                // 画面的横向视野约 70 度，相邻两格会有少许重叠
+                yaws.Add(await ReadYawAsync(guard).ConfigureAwait(false) is { } yaw ? Math.Round(yaw) : null);
+                tiles.Add(game.ReadAroundTile());
+                await LookAsync(360.0 / count, null, null, guard, outcome).ConfigureAwait(false);
+                await guard.DelayAsync(ActionTools.SettleDuration).ConfigureAwait(false);
+            }
 
-        // 这里的转动数据只是最后一步的，留着会让人误解
-        outcome.Details.Clear();
+            // 这里的转动数据只是最后一步的，留着会让人误解
+            outcome.Details.Clear();
+            outcome.Details["yaws"] = yaws;
+            var captions = yaws.Select((x, i) => FormattableString.Invariant($"#{i + 1}  yawDeg {(x is null ? "?" : x)}")).ToList();
+            outcome.Images.Add(new GameActionImage("around", await game.ObserveAroundAsync(tiles, captions, guard.Token).ConfigureAwait(false)));
+        }
+        finally
+        {
+            tiles.ForEach(x => x.Dispose());
+        }
     }
 
     internal async Task LookAtAsync(int x, int y, ActionGuard guard, GameActionOutcome outcome)

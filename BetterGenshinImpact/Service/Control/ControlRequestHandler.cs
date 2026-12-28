@@ -11,7 +11,11 @@ namespace BetterGenshinImpact.Service.Control;
 /// <summary>
 /// 分派控制口请求
 /// </summary>
-internal sealed class ControlRequestHandler(IControlTarget target, ILogger logger, ControlActivity? activity = null)
+/// <param name="target">实际操作的对象</param>
+/// <param name="logger">日志</param>
+/// <param name="activity">记录 AI 最近什么时候用过</param>
+/// <param name="isAiElsewhere">用户让 AI 在另一个桌面操作，这一份不接受操控</param>
+internal sealed class ControlRequestHandler(IControlTarget target, ILogger logger, ControlActivity? activity = null, Func<bool>? isAiElsewhere = null)
 {
     private static readonly TimeSpan CancelTimeout = TimeSpan.FromSeconds(10);
 
@@ -43,6 +47,12 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
             if (_shutdownAccepted && request.Operation != ControlOperations.Status)
             {
                 throw new ControlException("shutting_down", "BetterGI 正在退出。");
+            }
+
+            if (isAiElsewhere?.Invoke() == true && !IsAllowedElsewhere(request.Operation))
+            {
+                throw new ControlException("other_desktop",
+                    "用户选了让 AI 在桌面分身里操作，主桌面上的 BetterGI 不接受 AI 操控，没有执行。要在主桌面操作，请用户在主桌面 BetterGI 的“MCP”页改“AI 在哪里操作”。");
             }
 
             _activity.Mark(request.Operation);
@@ -131,6 +141,11 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
                     logger.LogInformation("控制口：抬起所有按键，来自进程 {ProcessId}", clientProcessId);
                     return Ok(target.Release());
 
+                case ControlOperations.Stop:
+                    logger.LogWarning("控制口：收到急停，来自进程 {ProcessId}", clientProcessId);
+                    target.StopByUser();
+                    return Ok();
+
                 case ControlOperations.Shutdown:
                     await target.EnsureCanShutdownAsync(cancellationToken).ConfigureAwait(false);
                     _shutdownAccepted = true;
@@ -161,4 +176,9 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
 
         ControlReply Fail(string code, string message) => new(InstanceIpcEnvelope.Failure(request, code, message));
     }
+
+    /// <summary>AI 该在另一个桌面操作时，这一份还接受的：查状态、停下、退出，以及切号器会用的连游戏。以后新加的操作默认不接受</summary>
+    private static bool IsAllowedElsewhere(string operation) => operation is ControlOperations.Status or ControlOperations.Stop
+        or ControlOperations.TaskCancel or ControlOperations.Release or ControlOperations.RecordStop
+        or ControlOperations.GameAttach or ControlOperations.Shutdown;
 }

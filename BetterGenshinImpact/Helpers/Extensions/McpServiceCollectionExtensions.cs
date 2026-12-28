@@ -1,8 +1,11 @@
+using BetterGenshinImpact.Service.ChildSession;
 using BetterGenshinImpact.Service.Control;
 using BetterGenshinImpact.View.Pages;
+using BetterGenshinImpact.View.Windows;
 using BetterGenshinImpact.ViewModel.Pages;
 using BetterGenshinImpact.ViewModel.Pages.View;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace BetterGenshinImpact.Helpers.Extensions;
 
@@ -22,5 +25,18 @@ internal static class McpServiceCollectionExtensions
         }
 
         return services;
+    }
+
+    /// <summary>要跟在官方登记桌面分身窗口的后面调用，后登记的生效。窗口还是官方那个，只在用户让 AI 在分身里操作时，多设一个鼠标选项、自动启动里面的 BetterGI</summary>
+    internal static IServiceCollection AddChildSessionForAi(this IServiceCollection services)
+    {
+        return services.AddTransient(provider =>
+        {
+            var window = ActivatorUtilities.CreateInstance<ChildSessionWindow>(provider);
+            var logger = provider.GetRequiredService<ILogger<ChildSessionService>>();
+            ChildSessionMouseGuard.Attach(window.RdpHost, logger);
+            ChildSessionAutoLaunch.Attach(window.RdpHost, provider.GetRequiredService<ChildSessionService>, logger);
+            return window;
+        });
     }
 }

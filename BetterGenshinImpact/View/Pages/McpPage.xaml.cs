@@ -9,5 +9,6 @@ public partial class McpPage : Page
     {
         DataContext = viewModel;
         InitializeComponent();
+        Loaded += (_, _) => viewModel.RefreshChildDesktop();
     }
 }

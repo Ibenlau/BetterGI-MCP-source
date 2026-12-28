@@ -18,10 +18,10 @@ public sealed partial class ControlActivity : ObservableObject
     [ObservableProperty]
     private DateTime? _lastUsedAt;
 
-    /// <summary>记一次请求。查状态和连游戏不算：设置窗口、切号窗口也会这样做，不代表 AI 连上了</summary>
+    /// <summary>记一次请求。查状态、连游戏和停止不算：设置窗口、切号窗口和用户自己也会这样做，不代表 AI 连上了</summary>
     internal void Mark(string? operation)
     {
-        if (operation is not (ControlOperations.Status or ControlOperations.GameAttach))
+        if (operation is not (ControlOperations.Status or ControlOperations.GameAttach or ControlOperations.Stop))
         {
             LastUsedAt = DateTime.Now;
         }

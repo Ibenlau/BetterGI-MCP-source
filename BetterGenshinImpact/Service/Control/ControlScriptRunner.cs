@@ -73,7 +73,8 @@ internal sealed class ControlScriptRunner(
     /// <param name="service">脚本服务</param>
     /// <param name="routes">相对 User\AutoPathing 的路径</param>
     /// <param name="party">先切换到的队伍。不指定时按用户在“地图追踪”里的设置</param>
-    internal ControlRun RunRoutes(IScriptService service, IReadOnlyList<string> routes, string? party)
+    /// <param name="skipHistory">不记成已采，在别人的世界里跑时用</param>
+    internal ControlRun RunRoutes(IScriptService service, IReadOnlyList<string> routes, string? party, bool skipHistory = false)
     {
         var projects = routes.Select(route =>
         {
@@ -87,7 +88,7 @@ internal sealed class ControlScriptRunner(
             projects.ForEach(x => x.GroupInfo = group);
         }
 
-        return RunProjects(service, RouteKind, projects, routes);
+        return RunProjects(service, RouteKind, projects, routes, skipHistory);
     }
 
     /// <summary>
@@ -214,14 +215,15 @@ internal sealed class ControlScriptRunner(
 
     /// <summary>由调度器依次运行几个项目，结束后留下每一项的结果</summary>
     /// <param name="names">每一项在请求里的写法</param>
-    internal ControlRun RunProjects(IScriptService service, string kind, IReadOnlyList<ScriptGroupProject> projects, IReadOnlyList<string> names)
+    /// <param name="skipHistory">跑完的路线不记成已采</param>
+    internal ControlRun RunProjects(IScriptService service, string kind, IReadOnlyList<ScriptGroupProject> projects, IReadOnlyList<string> names, bool skipHistory = false)
     {
         var startedAt = DateTime.Now;
         return Start(new ControlRun { Kind = kind }, service.RunMulti(projects, "MCP"), run =>
         {
             var records = FindRecords(projects, startedAt);
             var results = ToResults(names, records);
-            var note = kind == RouteKind
+            var note = kind == RouteKind && !skipHistory
                 ? history.Add(records.Zip(names).Where(x => IsDone(x.First)).Select(x => (x.Second, x.First!.EndTime)).ToList())
                 : null;
             return run with

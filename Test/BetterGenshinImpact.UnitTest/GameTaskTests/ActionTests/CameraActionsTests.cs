@@ -197,8 +197,15 @@ public sealed class CameraActionsTests
     {
         var game = new FakeActionGame { Yaw = 30 };
         var outcome = await Run(game, new GameAction { Kind = "look_around" });
-        Assert.Equal(6, outcome.Images.Count);
-        Assert.All(outcome.Images, x => Assert.Equal("around", x.Label));
+        Assert.Equal("around", Assert.Single(outcome.Images).Label);
+        Assert.Equal(6, game.AroundCaptions.Count);
+        var yaws = Assert.IsType<List<double?>>(outcome.Details["yaws"]);
+        for (var i = 0; i < 6; i++)
+        {
+            Assert.InRange(Math.Abs(CameraActions.Normalize(yaws[i]!.Value - 30 - i * 60)), 0, 6);
+            Assert.EndsWith($"yawDeg {yaws[i]}", game.AroundCaptions[i]);
+        }
+
         Assert.InRange(Math.Abs(CameraActions.Normalize(game.Yaw - 30)), 0, 6);
     }
 

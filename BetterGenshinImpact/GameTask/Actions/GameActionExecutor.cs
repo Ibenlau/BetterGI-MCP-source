@@ -30,6 +30,7 @@ internal sealed class GameActionExecutor
     private readonly TaskActions _tasks;
     private readonly TalkActions _talk;
     private readonly GuideActions _guide;
+    private readonly PromptSearch _search;
     private ActionGuard? _guard;
 
     internal GameActionExecutor(IActionGame game)
@@ -43,7 +44,8 @@ internal sealed class GameActionExecutor
         _clock = new ClockActions(game);
         _tasks = new TaskActions(game);
         _talk = new TalkActions(game, _ui);
-        _guide = new GuideActions(game, _camera, _movement);
+        _search = new PromptSearch(game, _movement);
+        _guide = new GuideActions(game, _camera, _movement, _search);
     }
 
     /// <summary>正按住的键</summary>
@@ -112,8 +114,28 @@ internal sealed class GameActionExecutor
             outcome.Images.Add(new GameActionImage("after", await _game.ObserveAsync(outcome.Images.Count + 1, disconnected).ConfigureAwait(false)));
         }
 
+        ReportQuest(action, outcome);
         outcome.ShowWarnings();
         return outcome;
+    }
+
+    /// <summary>
+    /// 换了位置或推进了任务之后，说清任务栏现在写的什么、还有多远，不用再截小图去认。
+    /// 做完已经不在大世界，或没有在追踪的任务时不说。连着做的只在最后说一次，AI 脚本里的不看
+    /// </summary>
+    private void ReportQuest(GameAction action, GameActionOutcome outcome)
+    {
+        if (action.Kind is not (GameActionKinds.Move or GameActionKinds.Interact or GameActionKinds.Teleport or GameActionKinds.Fight or GameActionKinds.Sequence)
+            || !outcome.Images[^1].Observation.State.Scene.IsPlaying())
+        {
+            return;
+        }
+
+        var lines = _game.ReadQuestLines();
+        if (GuideActions.ReadDistance(lines) is not null)
+        {
+            GuideActions.ReportQuest(lines, null, outcome.Details);
+        }
     }
 
     /// <summary>单独走一段时，先记下画面，走完好看有没有被挡住。连着做的、AI 脚本里的不看，免得耽误时间</summary>
@@ -154,6 +176,19 @@ internal sealed class GameActionExecutor
     /// <summary>附上警告后执行。界面识别可能出错，所以除了消耗资源的点击，其余只提醒不阻拦</summary>
     private async Task PerformAsync(GameAction action, FrameState before, ActionGuard guard, GameActionOutcome outcome)
     {
+        if (action is { Kind: GameActionKinds.Interact, Search: true } && before.Scene.IsPlaying() && before.InteractPrompt is null)
+        {
+            var search = await _search.FindAsync(PromptSearch.Longest, guard).ConfigureAwait(false);
+            if (search.Found is not { } found)
+            {
+                outcome.Fail(PromptSearch.Explain(search.Stopped));
+                return;
+            }
+
+            // 后面的提醒和检查都按找到时的画面算
+            before = found;
+        }
+
         foreach (var note in action.Notes.Concat(SceneAdvice.Get(action, before)))
         {
             outcome.Warn(note);

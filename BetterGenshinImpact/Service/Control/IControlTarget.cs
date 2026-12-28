@@ -71,6 +71,9 @@ internal interface IControlTarget
     /// <summary>停止正在做的动作并抬起所有按键</summary>
     ControlReleaseResult Release();
 
+    /// <summary>用户急停：停下动作和任务，不再允许操控。不等任务停完就返回</summary>
+    void StopByUser();
+
     /// <summary>检查现在能否退出，不能时抛出 <see cref="ControlException"/></summary>
     Task EnsureCanShutdownAsync(CancellationToken cancellationToken);
 

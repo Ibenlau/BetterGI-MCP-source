@@ -16,6 +16,7 @@ public class LabModeTests
     {
         Assert.Equal($"BetterGI.v2.user-{UserSid}.root", InstancePipeNames.ForUserSid(UserSid, isLabMode: false));
         Assert.Equal($"BetterGI.v2.user-{UserSid}.control", InstancePipeNames.ControlForUserSid(UserSid, isLabMode: false));
+        Assert.Equal($"BetterGI.v2.user-{UserSid}.control.child", InstancePipeNames.ControlForUserSid(UserSid, isLabMode: false, isChild: true));
         Assert.StartsWith(@"Local\BetterGI.WebView.", WebViewInstanceStore.MutexName("a", isLabMode: false));
         Assert.Equal("BetterGI/ChildSession", ChildSessionCredentialStore.CredentialTargetName(isLabMode: false));
     }
@@ -25,6 +26,7 @@ public class LabModeTests
     {
         Assert.Equal($"BetterGI.Lab.v2.user-{UserSid}.root", InstancePipeNames.ForUserSid(UserSid, isLabMode: true));
         Assert.Equal($"BetterGI.Lab.v2.user-{UserSid}.control", InstancePipeNames.ControlForUserSid(UserSid, isLabMode: true));
+        Assert.Equal($"BetterGI.Lab.v2.user-{UserSid}.control.child", InstancePipeNames.ControlForUserSid(UserSid, isLabMode: true, isChild: true));
         Assert.StartsWith(@"Local\BetterGI.Lab.WebView.", WebViewInstanceStore.MutexName("a", isLabMode: true));
         Assert.Equal("BetterGI.Lab/ChildSession", ChildSessionCredentialStore.CredentialTargetName(isLabMode: true));
     }

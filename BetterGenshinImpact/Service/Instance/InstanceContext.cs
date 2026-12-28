@@ -99,9 +99,15 @@ internal static class InstancePipeNames
         return ControlForUserSid(GetCurrentUserSid(), LabMode.IsEnabled);
     }
 
-    internal static string ControlForUserSid(string userSid, bool isLabMode)
+    /// <summary>桌面分身里那份 BetterGI 的控制管道。同时只会有一个分身</summary>
+    internal static string ChildControlForCurrentUser()
     {
-        return $"{LabMode.SystemNamePrefix(isLabMode)}.v2.user-{userSid}.control";
+        return ControlForUserSid(GetCurrentUserSid(), LabMode.IsEnabled, isChild: true);
+    }
+
+    internal static string ControlForUserSid(string userSid, bool isLabMode, bool isChild = false)
+    {
+        return $"{LabMode.SystemNamePrefix(isLabMode)}.v2.user-{userSid}.control{(isChild ? ".child" : string.Empty)}";
     }
 
     private static string GetCurrentUserSid()

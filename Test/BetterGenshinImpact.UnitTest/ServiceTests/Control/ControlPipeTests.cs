@@ -111,11 +111,12 @@ public sealed class ControlPipeTests : IAsyncDisposable
     public async Task ProjectRun_ShouldPassRequestAndReturnRun()
     {
         await using var client = await ConnectAsync();
-        var routes = await SendAsync(client, Request("project.run", """{"routes":["地方特产\\a.json"],"party":"采集队"}"""));
+        var routes = await SendAsync(client, Request("project.run", """{"routes":["地方特产\\a.json"],"party":"采集队","skipHistory":true}"""));
         Assert.Equal(1, (int)routes["data"]!["id"]!);
         Assert.True((bool)routes["data"]!["running"]!);
         Assert.Equal(["地方特产\\a.json"], _target.RunRequest!.Routes);
         Assert.Equal("采集队", _target.RunRequest.Party);
+        Assert.True(_target.RunRequest.SkipHistory);
 
         await SendAsync(client, Request("project.run", """{"script":"自动采集","settings":{"数量":5}}"""));
         Assert.Equal("自动采集", _target.RunRequest.Script);

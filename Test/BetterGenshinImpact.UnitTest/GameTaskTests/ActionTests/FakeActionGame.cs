@@ -296,6 +296,18 @@ internal sealed class FakeActionGame : IActionGame
         return Task.FromResult(new GameObservation(1, Stopwatch.GetTimestamp(), true, new Size(1920, 1080), State(), [1], new Size(1536, 864), [0]));
     }
 
+    public Mat ReadAroundTile() => new(36, 64, MatType.CV_8UC3);
+
+    /// <summary>环顾拼图每一格上方的字</summary>
+    public IReadOnlyList<string> AroundCaptions { get; private set; } = [];
+
+    public Task<GameObservation> ObserveAroundAsync(IReadOnlyList<Mat> tiles, IReadOnlyList<string> captions, CancellationToken cancellationToken)
+    {
+        Assert.Equal(tiles.Count, captions.Count);
+        AroundCaptions = captions;
+        return ObserveAsync(1, cancellationToken);
+    }
+
     /// <summary>自动战斗、传送时做什么。默认立即做完</summary>
     public Func<CancellationToken, Task> BuiltInTask { get; set; } = _ => Task.CompletedTask;
 

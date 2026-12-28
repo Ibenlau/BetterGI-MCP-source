@@ -49,6 +49,9 @@ internal static class ControlOperations
     /// <summary>停止正在做的动作，抬起所有按键</summary>
     internal const string Release = "release";
 
+    /// <summary>用户急停：停下动作和任务，并且不再允许操控。只能停，不能重新打开。主桌面的 BetterGI 用它停下分身里的</summary>
+    internal const string Stop = "stop";
+
     /// <summary>取消任务并正常退出 BetterGI</summary>
     internal const string Shutdown = "shutdown";
 
@@ -87,6 +90,15 @@ internal sealed class ControlStatus
 
     /// <summary>是否处于开发隔离模式</summary>
     public bool LabMode { get; init; }
+
+    /// <summary>BetterGI 的安装目录。从主桌面读不到分身里进程的路径，客户端靠它认出是不是同一份</summary>
+    public string Root { get; init; } = string.Empty;
+
+    /// <summary>是不是桌面分身里的那一份</summary>
+    public bool ChildSession { get; init; }
+
+    /// <summary>在哪个 Windows 会话里。游戏要在同一个会话里才操控得到</summary>
+    public int SessionId { get; init; }
 
     /// <summary>是否有任务正在运行</summary>
     public bool TaskRunning { get; init; }
@@ -185,6 +197,9 @@ internal sealed class ControlProjectRunRequest
 
     /// <summary>跑路线前切换到的队伍。不填时按用户在“地图追踪”里的设置</summary>
     public string? Party { get; init; }
+
+    /// <summary>不把跑完的路线记成已采。在别人的世界里跑时用，免得以为自己世界里的也采过了</summary>
+    public bool SkipHistory { get; init; }
 
     /// <summary>要运行的 JS 脚本，User\JsScript 下的文件夹名</summary>
     public string? Script { get; init; }

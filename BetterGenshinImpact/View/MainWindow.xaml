@@ -204,11 +204,11 @@
                 </ui:NavigationViewItem>
             </ui:NavigationView.MenuItems>
             <ui:NavigationView.FooterMenuItems>
-                <!--  桌面分身和网页版实例不开控制口，也就没有这一页  -->
+                <!--  网页版实例不开控制口，也就没有这一页  -->
                 <ui:NavigationViewItem Content="MCP"
                                        NavigationCacheMode="Enabled"
                                        TargetPageType="{x:Type pages:McpPage}"
-                                       Visibility="{Binding Context.IsRoot, Source={x:Static instance:InstanceBootstrap.Current}, Mode=OneTime, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                       Visibility="{Binding Context.IsWebView, Source={x:Static instance:InstanceBootstrap.Current}, Mode=OneTime, Converter={StaticResource BooleanToVisibilityRevertConverter}}">
                     <ui:NavigationViewItem.Icon>
                         <ui:SymbolIcon Symbol="PlugConnected24" />
                     </ui:NavigationViewItem.Icon>

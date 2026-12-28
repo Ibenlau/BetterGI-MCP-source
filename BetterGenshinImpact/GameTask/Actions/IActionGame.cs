@@ -101,6 +101,15 @@ internal interface IActionGame
     /// <param name="cancellationToken">取消令牌</param>
     Task<GameObservation> ObserveAsync(int imageCount, CancellationToken cancellationToken);
 
+    /// <summary>截一帧，缩成环顾拼图里的一格，由调用方释放。不画网格：看完要先转过去，格子里的坐标用不了</summary>
+    Mat ReadAroundTile();
+
+    /// <summary>截一帧读取状态，但附的图换成拼好的环顾图</summary>
+    /// <param name="tiles">每个方向一格</param>
+    /// <param name="captions">每格上方的字</param>
+    /// <param name="cancellationToken">取消令牌</param>
+    Task<GameObservation> ObserveAroundAsync(IReadOnlyList<Mat> tiles, IReadOnlyList<string> captions, CancellationToken cancellationToken);
+
     /// <summary>自动战斗，打完或到时间就停</summary>
     Task FightAsync(TimeSpan duration, CancellationToken cancellationToken);
 

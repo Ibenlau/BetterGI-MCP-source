@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging;
 namespace BetterGenshinImpact.Service.Control;
 
 /// <summary>
-/// 供 MCP 服务端使用的本地控制口。只在根实例上开启，桌面分身和网页版实例不开启。
+/// 供 MCP 服务端使用的本地控制口。主桌面和桌面分身各开一个，管道名不同；网页版实例不开。
 /// </summary>
 public sealed class ControlService(
     InstanceBootstrap bootstrap,
@@ -25,7 +25,7 @@ public sealed class ControlService(
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (!bootstrap.Context.IsRoot)
+        if (bootstrap.Context.IsWebView)
         {
             return Task.CompletedTask;
         }
@@ -41,6 +41,19 @@ public sealed class ControlService(
             }
         };
 
+        if (bootstrap.Context.IsRoot)
+        {
+            var relay = new ChildStopRelay(InstancePipeNames.ChildControlForCurrentUser(), logger);
+            ActionPermission.Instance.StopRequested += () =>
+            {
+                if (AiDesktop.Instance.IsChild)
+                {
+                    _ = Task.Run(relay.SendAsync);
+                }
+            };
+            ChildStopKey.Create(() => AiDesktop.Instance.IsChild, () => _ = Task.Run(relay.SendAsync), logger).Start(_lifetimeCancellationTokenSource.Token);
+        }
+
         // 用户换了识字模型，看画面用的那份可能就多余了。放掉要等正在读的一次读完，不占着界面线程等
         BgiHost.Config.OtherConfig.OcrConfig.PropertyChanged += (_, _) => Task.Run(ScreenTextOcr.Unload);
 
@@ -54,8 +67,12 @@ public sealed class ControlService(
         try
         {
             using var target = new BetterGiControlTarget(serviceProvider, logger);
-            var handler = new ControlRequestHandler(target, logger);
-            var server = new ControlPipeServer(InstancePipeNames.ControlForCurrentUser(), handler.HandleAsync, logger);
+            var isRoot = bootstrap.Context.IsRoot;
+            var handler = new ControlRequestHandler(target, logger, isAiElsewhere: () => isRoot && AiDesktop.Instance.IsChild);
+            // 分身里的 BetterGI 重启时，新的不等旧的退出，管道名要过一会儿才空出来
+            var server = isRoot
+                ? new ControlPipeServer(InstancePipeNames.ControlForCurrentUser(), handler.HandleAsync, logger)
+                : new ControlPipeServer(InstancePipeNames.ChildControlForCurrentUser(), handler.HandleAsync, logger, nameAttempts: 20);
             ControlActivity.Instance.IsReady = true;
             await server.RunAsync(cancellationToken).ConfigureAwait(false);
         }

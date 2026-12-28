@@ -120,7 +120,7 @@ internal sealed class GameFrameObserver : IDisposable
             }
 
             var seconds = capturedAt.Select(x => Math.Round(Stopwatch.GetElapsedTime(capturedAt[0], x).TotalSeconds, 2)).ToList();
-            using var sheet = frames == 1 ? null : FrameRenderer.RenderSheet(tiles, seconds);
+            using var sheet = frames == 1 ? null : FrameRenderer.RenderSheet(tiles, seconds.Select((x, i) => FormattableString.Invariant($"#{i + 1}  {x:0.00}s")).ToList());
             var image = FrameRenderer.EncodeJpeg(sheet ?? tiles[0], maxBytes, out var imageSize, small);
             var state = _stateReader.Read(last!);
             var frameId = Interlocked.Increment(ref _lastFrameId);

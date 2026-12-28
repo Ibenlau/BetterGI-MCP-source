@@ -54,8 +54,22 @@ public sealed class ActionPermission : ObservableObject
     public bool IsAllowed
     {
         get => _allowed.IsSet;
-        set => SetAllowed(value);
+        set
+        {
+            if (!value)
+            {
+                StopRequested?.Invoke();
+            }
+
+            SetAllowed(value);
+        }
     }
+
+    /// <summary>
+    /// 用户按了停止快捷键，或在界面上关了开关，不管这一份 BetterGI 有没有被操控过。用来把“停”传给桌面分身。
+    /// F12 不算：用户在主桌面用别的程序时也会按它
+    /// </summary>
+    internal event Action? StopRequested;
 
     /// <summary>本次运行中 MCP 是否操控过，或用户关过开关。都没有时首页不显示这个开关</summary>
     public bool IsUsed
@@ -78,10 +92,16 @@ public sealed class ActionPermission : ObservableObject
     }
 
     /// <summary>
-    /// 用户急停：立即停止动作，并且不再允许操控
+    /// 用户按了停止快捷键：立即停止动作，并且不再允许操控
     /// </summary>
     /// <returns>是否起了作用；MCP 没有操控过时不做任何事</returns>
-    public bool StopByUser() => IsUsed && SetAllowed(false);
+    public bool StopByUser()
+    {
+        StopRequested?.Invoke();
+        return StopIfUsed();
+    }
+
+    private bool StopIfUsed() => IsUsed && SetAllowed(false);
 
     /// <summary>
     /// 记录一次操控。从第一次起，急停键在这次运行里一直有效：模型想多久才做下一步说不准，不能设时限
@@ -147,7 +167,7 @@ public sealed class ActionPermission : ObservableObject
                 _allowed.Wait();
                 if (_isStopKeyDown())
                 {
-                    StopByUser();
+                    StopIfUsed();
                 }
 
                 hasFailed = false;

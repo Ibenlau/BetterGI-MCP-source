@@ -17,7 +17,8 @@ internal sealed class ControlPipeServer(
     string pipeName,
     Func<InstanceIpcEnvelope, int?, CancellationToken, CancellationToken, Task<ControlReply>> handleAsync,
     ILogger logger,
-    TimeSpan? ioTimeout = null)
+    TimeSpan? ioTimeout = null,
+    int nameAttempts = 1)
 {
     /// <summary>
     /// 同时服务的连接数上限
@@ -70,7 +71,7 @@ internal sealed class ControlPipeServer(
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                if (isFirst)
+                if (isFirst && --nameAttempts <= 0)
                 {
                     // 管道名已被别的程序占用，继续创建会和对方混在一起
                     logger.LogWarning(exception, "控制口启动失败，MCP 暂时无法控制 BetterGI");

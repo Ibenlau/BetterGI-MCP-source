@@ -27,11 +27,24 @@ public class FrameRendererTests
         Cv2.Rectangle(frame, new Rect(960, 540, 192, 108), new Scalar(0, 0, 255), -1);
         using var image = FrameRenderer.Render(frame, new FrameArea(500, 500, 600, 600), 1536, grid: false);
 
-        Assert.Equal(new Size(768, 432), image.Size());
-        foreach (var (y, x) in new[] { (4, 4), (4, 763), (427, 4), (427, 763), (216, 384) })
+        Assert.Equal(new Size(512, 288), image.Size());
+        foreach (var (y, x) in new[] { (4, 4), (4, 507), (283, 4), (283, 507), (144, 256) })
         {
             Assert.Equal(new Vec3b(0, 0, 255), image.At<Vec3b>(y, x));
         }
+    }
+
+    /// <summary>放大只到够看清为止：普通的一块 2 倍，很小的一块放到 512 像素，最多 4 倍</summary>
+    [Theory]
+    [InlineData(400, 1536)]
+    [InlineData(200, 768)]
+    [InlineData(100, 512)]
+    [InlineData(20, 152)]
+    public void Render_Region_ShouldNotEnlargeTooMuch(int span, int width)
+    {
+        using var frame = new Mat(1080, 1920, MatType.CV_8UC3, Scalar.Gray);
+        using var image = FrameRenderer.Render(frame, new FrameArea(0, 0, span, span), 1536, grid: true);
+        Assert.InRange(image.Width, width - 4, width + 4);
     }
 
     [Fact]
@@ -95,7 +108,7 @@ public class FrameRendererTests
     {
         var colors = new[] { 50, 100, 150, 200, 250 };
         var tiles = colors.Select(x => new Mat(90, 160, MatType.CV_8UC3, new Scalar(x, x, x))).ToList();
-        using var sheet = FrameRenderer.RenderSheet(tiles, [0, 0.5, 1, 1.5, 2]);
+        using var sheet = FrameRenderer.RenderSheet(tiles, ["#1", "#2", "#3", "#4", "#5"]);
 
         Assert.Equal(new Size(480, 228), sheet.Size());
         for (var i = 0; i < colors.Length; i++)
@@ -138,8 +151,8 @@ public class FrameRendererTests
         Assert.Throws<InvalidDataException>(() => FrameRenderer.EncodeJpeg(noise, 100, out _));
         Assert.Equal(new Size(256, 256), noise.Size());
 
-        // 第二张没有时刻
-        Assert.Throws<ArgumentOutOfRangeException>(() => FrameRenderer.RenderSheet([noise, noise], new List<double> { 0 }));
+        // 第二张没有标题
+        Assert.Throws<ArgumentOutOfRangeException>(() => FrameRenderer.RenderSheet([noise, noise], new List<string> { "#1" }));
         Assert.Equal(new Size(256, 256), noise.Size());
 
         // 不是图像的数据缩放不了

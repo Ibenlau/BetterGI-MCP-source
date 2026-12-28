@@ -82,6 +82,8 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
     /// <summary>控制口关了才能调用。还没收尾的请求照样能看画面，只是认不出朝向</summary>
     public void Dispose() => _frameObserver.Dispose();
 
+    private static bool IsChildSession => InstanceBootstrap.Current.Context.InstanceType == BetterGiInstanceType.ChildSession;
+
     public ControlStatus GetStatus()
     {
         var isTaskRunning = IsTaskRunning;
@@ -91,6 +93,9 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             Version = Global.Version,
             ProcessId = Environment.ProcessId,
             LabMode = LabMode.IsEnabled,
+            Root = Global.StartUpPath,
+            ChildSession = IsChildSession,
+            SessionId = InstanceBootstrap.Current.Context.WindowsSessionId,
             TaskRunning = isTaskRunning,
             TaskPaused = _handoff.IsActive,
             Group = progress?.CurrentScriptGroupName,
@@ -209,7 +214,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
                 {
                     if (!runtime.Window.IsForeground)
                     {
-                        throw new ControlException("game_not_foreground", NotForegroundMessage("没有按键，脚本还停着"));
+                        throw NotForeground("没有按键，脚本还停着");
                     }
 
                     // 要在放开之前按：有人把这个键同时设成了 BetterGI 的暂停键，放开后再按会又停住
@@ -270,7 +275,7 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
             var service = serviceProvider.GetRequiredService<IScriptService>();
             return request.Script is { } script
                 ? _scriptRunner.RunScript(service, script, request.Settings)
-                : _scriptRunner.RunRoutes(service, request.Routes!, request.Party);
+                : _scriptRunner.RunRoutes(service, request.Routes!, request.Party, request.SkipHistory);
         }, cancellationToken);
     }
 
@@ -296,9 +301,12 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
     {
         if (!_permission.IsAllowed)
         {
-            throw new ControlException("user_stopped", "用户已急停，没有执行。只有用户能在 BetterGI 首页重新打开“允许 MCP 操控角色”，请先问用户。");
+            throw UserStopped("没有执行");
         }
     }
+
+    private static ControlException UserStopped(string what) => new("user_stopped",
+        $"用户已急停，{what}。只有用户能在{(IsChildSession ? "桌面分身里的" : string.Empty)} BetterGI 首页重新打开“允许 MCP 操控角色”，请先问用户。");
 
     /// <summary>用户已急停、按键送不进游戏，或有任务、动作在进行时，拒绝启动新的</summary>
     private void EnsureCanStart()
@@ -492,9 +500,9 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         switch (game.GetStopReason())
         {
             case ActionStopReasons.UserStop:
-                throw new ControlException("user_stopped", "用户已急停，动作没有执行。只有用户能在 BetterGI 首页重新打开“允许 MCP 操控角色”，请先问用户。");
+                throw UserStopped("动作没有执行");
             case ActionStopReasons.FocusLost:
-                throw new ControlException("game_not_foreground", NotForegroundMessage("动作没有执行"));
+                throw NotForeground("动作没有执行");
             case ActionStopReasons.TaskResumed:
                 throw new ControlException("busy", "脚本已经继续运行，动作没有执行。");
             case not null:
@@ -506,7 +514,10 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
         if (viewport.Width * 9 != viewport.Height * 16)
         {
             throw new ControlException("unsupported_resolution",
-                $"游戏画面是 {viewport.Width}×{viewport.Height}，不是 16:9，动作没有执行。请让用户在游戏设置里改成 1920×1080 窗口。");
+                $"游戏画面是 {viewport.Width}×{viewport.Height}，不是 16:9，动作没有执行。" + (IsChildSession
+                    // 分身的桌面只有 1920×1080，带标题栏的窗口放不下，会被压矮。由 BetterGI 启动的没有边框
+                    ? "桌面分身放不下带标题栏的游戏窗口。请让用户退出游戏，在分身里的 BetterGI 首页点“启动”，由它打开游戏。"
+                    : "请让用户在游戏设置里改成 1920×1080 窗口。"));
         }
     }
 
@@ -521,6 +532,12 @@ internal sealed partial class BetterGiControlTarget(IServiceProvider serviceProv
     }
 
     private static string[] ToNames(IReadOnlyList<User32.VK>? keys) => keys?.Select(x => x.ToString()).ToArray() ?? [];
+
+    public void StopByUser()
+    {
+        _permission.IsAllowed = false;
+        ControlScriptRunner.CancelRunning();
+    }
 
     public Task EnsureCanShutdownAsync(CancellationToken cancellationToken)
     {

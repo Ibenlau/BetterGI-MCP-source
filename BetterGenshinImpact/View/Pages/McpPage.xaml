@@ -49,6 +49,76 @@
                              IsChecked="{Binding ActionPermission.IsAllowed, Mode=TwoWay}" />
         </ui:CardControl>
 
+        <ui:CardControl Margin="0,0,0,12"
+                        Icon="{ui:SymbolIcon Desktop24}"
+                        Visibility="{Binding IsRootInstance, Mode=OneTime, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body"
+                                  Text="{i18n:T AI 在哪里操作}"
+                                  TextWrapping="Wrap" />
+                    <RadioButton Margin="0,8,0,0"
+                                 GroupName="AiDesktop"
+                                 IsChecked="{Binding IsOnMainDesktop, Mode=TwoWay}">
+                        <StackPanel>
+                            <ui:TextBlock FontTypography="Body"
+                                          Text="{i18n:T 主桌面}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          Text="{i18n:T 和以前一样。AI 操作时会占用你的鼠标和键盘}"
+                                          TextWrapping="Wrap" />
+                        </StackPanel>
+                    </RadioButton>
+                    <RadioButton Margin="0,8,0,0"
+                                 GroupName="AiDesktop"
+                                 IsChecked="{Binding IsOnChildDesktop, Mode=TwoWay}">
+                        <StackPanel>
+                            <ui:TextBlock FontTypography="Body"
+                                          Text="{i18n:T 桌面分身（测试中）}"
+                                          TextWrapping="Wrap" />
+                            <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                          Text="{i18n:T AI 只在分身里操作，你可以照常用主桌面。先选这里，再到首页打开桌面分身，在分身里启动游戏。分身断开时 AI 会停下，不会跑回主桌面}"
+                                          TextWrapping="Wrap" />
+                        </StackPanel>
+                    </RadioButton>
+                    <ui:TextBlock Margin="0,8,0,0"
+                                  Foreground="{ui:ThemeResource SystemFillColorCautionBrush}"
+                                  Text="{i18n:T 权限、有人值守要到分身里的“MCP”页改，这一页改了分身不知道。要停下分身里的 AI：在主桌面按 Ctrl+Alt+F12，或关掉上面的“允许 MCP 操控角色”。只按 F12 的话，要先点一下分身的画面。停下后，到分身里的 BetterGI 首页重新打开}"
+                                  TextWrapping="Wrap"
+                                  Visibility="{Binding IsOnChildDesktop, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                    <ui:TextBlock Margin="0,8,0,0"
+                                  Foreground="{ui:ThemeResource SystemFillColorCautionBrush}"
+                                  Text="{i18n:T 用完请回到这一页点“注销分身”，只点分身窗口的 × 不一定关得掉，会一直占内存；更新 BetterGI 前也要先注销。开机自动启动的程序会在分身里再开一遍}"
+                                  TextWrapping="Wrap"
+                                  Visibility="{Binding IsOnChildDesktop, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                </StackPanel>
+            </ui:CardControl.Header>
+        </ui:CardControl>
+
+        <ui:CardControl Margin="0,0,0,12"
+                        Icon="{ui:SymbolIcon SignOut24}"
+                        Visibility="{Binding HasChildDesktop, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body"
+                                  Text="{i18n:T 桌面分身还开着}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 看不到窗口时，它也在后台运行、占着内存。不用了就注销，里面的程序会全部关闭}"
+                                  TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:Button Margin="0,0,36,0"
+                       Command="{Binding SignOutChildDesktopCommand}"
+                       Content="{i18n:T 注销分身}" />
+        </ui:CardControl>
+
+        <ui:TextBlock Margin="0,0,0,12"
+                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                      Text="{i18n:T 这是桌面分身里的 BetterGI。权限、有人值守在这里改，AI 在哪里操作要到主桌面的“MCP”页选}"
+                      TextWrapping="Wrap"
+                      Visibility="{Binding IsRootInstance, Mode=OneTime, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
+
         <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon Chat24}">
             <ui:CardControl.Header>
                 <StackPanel>

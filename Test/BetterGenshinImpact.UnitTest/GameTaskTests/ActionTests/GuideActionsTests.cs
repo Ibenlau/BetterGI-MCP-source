@@ -344,7 +344,8 @@ public class GuideActionsTests
         {
             Trail = () => Math.Abs(CameraActions.Normalize(game.Yaw)) < 5 ? side() : ahead(),
             QuestLines = () => ["与维多利亚对话", walked > 0 ? "3m" : "184m"],
-            KeyReleased = (key, seconds) => walked = key == User32.VK.VK_W ? seconds : walked
+            // 只记第一次：走到以后找提示时还会按
+            KeyReleased = (key, seconds) => walked = key == User32.VK.VK_W && walked == 0 ? seconds : walked
         };
 
         await Run(game, new GameAction { Kind = GameActionKinds.FollowGuide, Seconds = 10 });

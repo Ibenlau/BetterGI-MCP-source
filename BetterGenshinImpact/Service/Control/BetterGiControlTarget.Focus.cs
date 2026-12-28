@@ -89,12 +89,18 @@ internal sealed partial class BetterGiControlTarget
     }
 
     /// <summary>拒绝时说清是哪个窗口挡在前面，并提示可以打开自动切回</summary>
-    private static string NotForegroundMessage(string what)
+    private static ControlException NotForeground(string what)
     {
+        if (User32.GetForegroundWindow().IsNull)
+        {
+            return new ControlException("no_foreground",
+                $"{(IsChildSession ? "桌面分身里" : "桌面上")}没有任何窗口在最前面，{what}。多半是电脑锁屏了{(IsChildSession ? "，或分身断开了" : string.Empty)}，这时按键和鼠标送不进游戏。请让用户解锁{(IsChildSession ? "，看看分身的画面还在不在" : string.Empty)}。");
+        }
+
         var restores = BgiHost.Config.OtherConfig.RestoreFocusOnLostEnabled;
-        return $"游戏窗口不在最前面（当前是 {SystemControl.GetActiveByProcess()}），{what}。"
+        return new ControlException("game_not_foreground", $"游戏窗口不在最前面（当前是 {SystemControl.GetActiveByProcess()}），{what}。"
                + (restores
                    ? "已试过自动切回但没成功，请让用户点一下游戏窗口。"
-                   : "请让用户点一下游戏窗口；想让 BetterGI 自动切回，请用户在 BetterGI 设置里打开“游戏失去焦点时候，强制恢复激活游戏窗口”。");
+                   : "请让用户点一下游戏窗口；想让 BetterGI 自动切回，请用户在 BetterGI 设置里打开“游戏失去焦点时候，强制恢复激活游戏窗口”。"));
     }
 }

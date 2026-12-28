@@ -160,6 +160,10 @@ internal sealed class FakeControlTarget : IControlTarget
 
     public ControlReleaseResult Release() => new(_executor?.Stop(ActionStopReasons.Released) == true, []);
 
+    public int StopCount { get; private set; }
+
+    public void StopByUser() => StopCount++;
+
     public Task EnsureCanShutdownAsync(CancellationToken cancellationToken)
     {
         return ShutdownFailure is null ? Task.CompletedTask : Task.FromException(ShutdownFailure);

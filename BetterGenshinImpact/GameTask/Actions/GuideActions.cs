@@ -14,7 +14,7 @@ namespace BetterGenshinImpact.GameTask.Actions;
 /// 跟着任务导航走：停稳、按 V、看地上的星光（平视看不到就从头顶往下看）、转向、走一段，再停下重来。
 /// 游戏按按下 V 那一刻的位置规划路线，边走边按得到的是上一刻的路线，所以每一段都要先停下再按
 /// </summary>
-internal sealed partial class GuideActions(IActionGame game, CameraActions camera, MovementActions movement)
+internal sealed partial class GuideActions(IActionGame game, CameraActions camera, MovementActions movement, PromptSearch search)
 {
     /// <summary>星光偏离正前方超过这个角度才转镜头</summary>
     private const double TurnThreshold = 4;
@@ -38,9 +38,12 @@ internal sealed partial class GuideActions(IActionGame game, CameraActions camer
     private const int MaxLost = 2;
 
     /// <summary>攀上了墙、滑翔了，或者离目标一下子远了很多：已经不在路线上</summary>
-    private const string LeftRoute = "left_route";
+    internal const string LeftRoute = "left_route";
 
-    private const string LowHealth = "low_health";
+    internal const string LowHealth = "low_health";
+
+    /// <summary>找提示要在这之前结束：到了整个动作的时限会被打断，已经走到了也说不清</summary>
+    private static readonly TimeSpan SearchBefore = TimeSpan.FromSeconds(37);
 
     private readonly GuideSight _sight = new(game, camera);
 
@@ -95,6 +98,14 @@ internal sealed partial class GuideActions(IActionGame game, CameraActions camer
                 var startedAt = stopwatch.Elapsed;
                 var varying = await FollowRoundAsync().ConfigureAwait(false);
                 overhead = TimeSpan.FromTicks(Math.Max(overhead.Ticks, (stopwatch.Elapsed - startedAt - varying).Ticks));
+            }
+
+            // 走到了却没有提示，多半还差一两步。目标在高处、低处时不找，免得从边上掉下去
+            if (result == "arrived" && distance is { Height: null } && SearchBefore - stopwatch.Elapsed is var left && left > TimeSpan.Zero)
+            {
+                var found = await search.FindAsync(left < PromptSearch.Longest ? left : PromptSearch.Longest, guard).ConfigureAwait(false);
+                details["searched"] = true;
+                result = found.Found is not null ? "prompt" : found.Stopped is LeftRoute or LowHealth ? found.Stopped : result;
             }
 
             // 这一次没认出来时，留着路上读到的
@@ -180,7 +191,7 @@ internal sealed partial class GuideActions(IActionGame game, CameraActions camer
             var view = game.ReadThumbnail();
             var moved = new GameActionOutcome();
             var walkedFrom = stopwatch.Elapsed;
-            await movement.MoveAsync(walk, game.ReadState(), guard, moved, GetDanger).ConfigureAwait(false);
+            await movement.MoveAsync(walk, game.ReadState(), guard, moved, x => PromptSearch.GetDanger(x, start)).ConfigureAwait(false);
             var varying = looked + stopwatch.Elapsed - walkedFrom;
             glance = null;
             if (moved.StopReason is { } reason)
@@ -215,9 +226,6 @@ internal sealed partial class GuideActions(IActionGame game, CameraActions camer
 
             return varying;
         }
-
-        // 走着走着攀上墙、滑翔或血条变红，马上停。一开始血条就是红的，是模型看过之后的决定
-        string? GetDanger(FrameState state) => state.Motion is not null ? LeftRoute : state.LowHealth == true && start.LowHealth != true ? LowHealth : null;
     }
 
     /// <summary>转到星光指的方向。星光还亮着，转完不用再按 V 就能核对</summary>
@@ -257,7 +265,7 @@ internal sealed partial class GuideActions(IActionGame game, CameraActions camer
     /// <param name="lines">任务栏的文字</param>
     /// <param name="last">这次没认出距离时，用路上最近读到的</param>
     /// <param name="details">结果</param>
-    private static void ReportQuest(IReadOnlyList<string> lines, (int Meters, string? Height)? last, Dictionary<string, object?> details)
+    internal static void ReportQuest(IReadOnlyList<string> lines, (int Meters, string? Height)? last, Dictionary<string, object?> details)
     {
         var distance = ReadDistance(lines) ?? last;
         details["quest"] = QuestText.Clean(lines) is { } text ? QuestText.GetTitle(text) : null;

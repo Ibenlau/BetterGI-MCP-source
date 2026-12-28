@@ -133,6 +133,19 @@ public sealed class ControlScriptRunnerTests : IDisposable
         Assert.Equal(["采集/a.json"], ((JObject)saved["accounts"]!["unknown"]!).Properties().Select(x => x.Name));
     }
 
+    /// <summary>在别人的世界里跑的，不能算成自己的世界也采过了</summary>
+    [Fact]
+    public async Task Routes_ShouldNotBeRememberedWhenSkippingHistory()
+    {
+        var runner = CreateRunner();
+        runner.RunProjects(new FakeScriptService(() => Record("a.json", true)), ControlScriptRunner.RouteKind, [Route("a.json")], ["采集/a.json"], true);
+
+        var run = await Finish(runner);
+
+        Assert.Equal("succeeded", Assert.Single(run.Results!).Status);
+        Assert.False(File.Exists(HistoryPath));
+    }
+
     [Fact]
     public async Task Routes_ShouldSayWhenHistoryWasDamaged()
     {

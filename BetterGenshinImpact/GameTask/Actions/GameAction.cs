@@ -205,6 +205,9 @@ internal sealed record GameAction
     /// <summary>期望的交互提示文字，对不上时附警告</summary>
     public string? Prompt { get; init; }
 
+    /// <summary>interact 时还没有提示，就先在附近走一小圈找，见 <see cref="PromptSearch"/>。找不到就不按</summary>
+    public bool Search { get; init; }
+
     /// <summary>传送到哪里，见 <see cref="TeleportTargets.Find"/></summary>
     public string? To { get; init; }
 

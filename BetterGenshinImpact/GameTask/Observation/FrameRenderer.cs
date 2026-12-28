@@ -11,7 +11,16 @@ namespace BetterGenshinImpact.GameTask.Observation;
 /// </summary>
 internal static class FrameRenderer
 {
-    /// <summary>局部放大的最大倍数，再大只会变糊</summary>
+    /// <summary>
+    /// 局部放大的倍数。原图就这么多像素，再大只是更糊、更费流量：1、2、4 倍比过认字和认小图标，正确率一样，
+    /// 4 倍的图却有 2 倍的 4 倍大。不直接用原大小，是给看小图吃力的模型留余地
+    /// </summary>
+    private const double Upscale = 2;
+
+    /// <summary>很小的一块多放大一些，长边放到这么多像素为止</summary>
+    private const double SmallSide = 512;
+
+    /// <summary>再小的也最多放大这么多倍</summary>
     private const double MaxUpscale = 4;
 
     /// <summary>拼图里每张小图上方的标题栏高度</summary>
@@ -39,7 +48,7 @@ internal static class FrameRenderer
         using var crop = new Mat(frame, area.ToPixels(frame.Width, frame.Height));
         // 竖长的区域同时受高度限制，避免输出过大
         var maxHeight = maxWidth * 9 / 16;
-        var limit = area == FrameArea.Full ? 1 : MaxUpscale;
+        var limit = area == FrameArea.Full ? 1 : Math.Clamp(SmallSide / Math.Max(crop.Width, crop.Height), Upscale, MaxUpscale);
         var scale = Math.Min(limit, Math.Min(maxWidth / (double)crop.Width, maxHeight / (double)crop.Height));
         var size = new Size(Math.Max(1, (int)Math.Round(crop.Width * scale)), Math.Max(1, (int)Math.Round(crop.Height * scale)));
 
@@ -62,11 +71,11 @@ internal static class FrameRenderer
     }
 
     /// <summary>
-    /// 把多帧按时间顺序拼成一张图，从左到右、从上到下，每张上方标序号和时刻
+    /// 把多张小图拼成一张，从左到右、从上到下，每张上方标一行字
     /// </summary>
     /// <param name="tiles">尺寸相同的小图</param>
-    /// <param name="seconds">每张小图相对第一张的时刻</param>
-    internal static Mat RenderSheet(IReadOnlyList<Mat> tiles, IReadOnlyList<double> seconds)
+    /// <param name="captions">每张上方的字。画图用的字体没有中文</param>
+    internal static Mat RenderSheet(IReadOnlyList<Mat> tiles, IReadOnlyList<string> captions)
     {
         var columns = GetSheetColumns(tiles.Count);
         var rows = (tiles.Count + columns - 1) / columns;
@@ -85,8 +94,7 @@ internal static class FrameRenderer
                     tiles[i].CopyTo(target);
                 }
 
-                var caption = string.Create(CultureInfo.InvariantCulture, $"#{i + 1}  {seconds[i]:0.00}s");
-                Cv2.PutText(sheet, caption, new Point(x + 6, y + CaptionHeight - 7), Font, 0.55, Scalar.White, 1, LineTypes.AntiAlias);
+                Cv2.PutText(sheet, captions[i], new Point(x + 6, y + CaptionHeight - 7), Font, 0.55, Scalar.White, 1, LineTypes.AntiAlias);
             }
 
             return sheet;

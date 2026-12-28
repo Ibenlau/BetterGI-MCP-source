@@ -39,6 +39,12 @@ internal sealed class RuntimeActionGame(
     /// <summary>一次附很多张图时的宽度，避免答复过大</summary>
     private const int SmallImageWidth = 960;
 
+    /// <summary>
+    /// 环顾拼图里每一格的宽。六张 960 宽的单图拼成一张后，像素不到原来的一半。
+    /// 用实机的两圈截图比过：640 宽时近处的字、远处的塔和火堆都还认得出，480 宽时远处的就糊了
+    /// </summary>
+    private const int AroundTileWidth = 640;
+
     /// <summary>全程序共用：换了动作、换了执行器，没抬起的键也要接着抬。通道可能切换，每次现取</summary>
     private static readonly KeyReleaser Keys = new(
         key => InputHub.Foreground.Keyboard.KeyDown(key),
@@ -204,6 +210,15 @@ internal sealed class RuntimeActionGame(
     {
         var width = SmallImages || imageCount > 2 ? SmallImageWidth : ImageWidth;
         return observer.ObserveAsync(runtime, FrameArea.Full, true, width, maxImageBytes / imageCount, 1, TimeSpan.Zero, cancellationToken, SmallImages);
+    }
+
+    public Mat ReadAroundTile() => observer.ReadFrame(runtime, frame => FrameRenderer.Render(frame, FrameArea.Full, AroundTileWidth, false));
+
+    public async Task<GameObservation> ObserveAroundAsync(IReadOnlyList<Mat> tiles, IReadOnlyList<string> captions, CancellationToken cancellationToken)
+    {
+        var now = await ObserveAsync(1, cancellationToken).ConfigureAwait(false);
+        using var sheet = FrameRenderer.RenderSheet(tiles, captions);
+        return now with { Image = FrameRenderer.EncodeJpeg(sheet, maxImageBytes, out var size, SmallImages), ImageSize = size };
     }
 
     public Task FightAsync(TimeSpan duration, CancellationToken cancellationToken) => BuiltInTasks.FightAsync(duration, cancellationToken);

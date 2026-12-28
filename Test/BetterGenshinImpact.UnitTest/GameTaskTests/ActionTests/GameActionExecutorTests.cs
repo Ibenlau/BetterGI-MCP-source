@@ -67,6 +67,20 @@ public sealed class GameActionExecutorTests
         Assert.DoesNotContain("viewStill", (await Run(game, new GameAction { Kind = "sequence", Steps = [move] })).Details.Keys);
     }
 
+    /// <summary>走完说清任务、距离和高低，不用再截小图；没有在追踪的任务时不说，转镜头也不说</summary>
+    [Fact]
+    public async Task Move_ShouldReportQuestDistance()
+    {
+        var game = new FakeActionGame();
+        var move = new GameAction { Kind = "move", Direction = "forward", Seconds = 0.2 };
+        Assert.DoesNotContain("distanceM", (await Run(game, move)).Details.Keys);
+
+        game.QuestLines = () => ["聆听七七的故事", "高处 30m"];
+        var details = (await Run(game, move)).Details;
+        Assert.Equal(("聆听七七的故事", 30, "高处"), (details["quest"], details["distanceM"], details["height"]));
+        Assert.DoesNotContain("distanceM", (await Run(game, new GameAction { Kind = "look", TurnDeg = 5 })).Details.Keys);
+    }
+
     /// <summary>走到时间的同时才看到提示，也算因为提示停下，不能说成走完了</summary>
     [Fact]
     public async Task Move_ShouldReportPromptSeenAtTheEnd()
