@@ -72,6 +72,10 @@ internal static class SceneAdvice
             case GameActionKinds.Teleport or GameActionKinds.Path when state.Scene is FrameScenes.Map or FrameScenes.Menu:
                 break;
 
+            // 开打前自己会关掉菜单和复苏提示
+            case GameActionKinds.Fight when state.Scene is FrameScenes.Menu or FrameScenes.Defeated:
+                break;
+
             case GameActionKinds.SetTime when state.Scene != FrameScenes.World:
                 yield return $"当前界面像是 {state.Scene}，游戏可能不允许在这里调时间。";
                 break;

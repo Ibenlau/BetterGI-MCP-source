@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using BetterGenshinImpact.Core.Recognition;
+using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
@@ -65,7 +66,10 @@ internal sealed class FrameStateReader : IDisposable
         _ => null
     };
 
-    private static string ReadScene(ImageRegion region, out bool isBlank)
+    /// <summary>只认在哪个界面，朝向、交互提示这些都不读</summary>
+    /// <param name="region">1080P 以内的整张游戏画面</param>
+    /// <param name="isBlank">画面是不是几乎是纯色</param>
+    internal static string ReadScene(ImageRegion region, out bool isBlank)
     {
         isBlank = false;
         switch (Bv.WhichGameUi(region))
@@ -92,7 +96,7 @@ internal sealed class FrameStateReader : IDisposable
             return FrameScenes.Defeated;
         }
 
-        if (Bv.IsInDomain(region))
+        if (IsInDomain(region))
         {
             return FrameScenes.Domain;
         }
@@ -111,10 +115,40 @@ internal sealed class FrameStateReader : IDisposable
         return HasConfirmAndCancel(region) ? FrameScenes.Menu : FrameScenes.Unknown;
     }
 
+    /// <summary>
+    /// 是不是在秘境里。官方拿带绿底的模板整块去比，退出图标后面的画面一亮就认不出，所以认不出时自己再比一次，只比圆圈里面。
+    /// 真实的秘境截图 0.94，合成的各种亮度 99% 在 0.85 以上；375 张大世界、菜单、对话的截图最高 0.34
+    /// </summary>
+    private static bool IsInDomain(ImageRegion region)
+    {
+        if (Bv.IsInDomain(region))
+        {
+            return true;
+        }
+
+        using var icon = FindIcon(region, @"Common\Element", "in_domain.png", new Rect(12, 5, 90, 85), 0.7, true);
+        // 官方的两道限制照样要过：图标那里一片纯白的不算，停在复苏提示里的不算
+        return icon.IsExist() && !IsAllWhite(region.SrcMat, icon.ToRect()) && !Bv.IsInRevivePrompt(region);
+    }
+
+    /// <summary>正中和四角往里四分之一处是不是都是纯白，取点和官方一样</summary>
+    private static bool IsAllWhite(Mat frame, Rect rect)
+    {
+        return new[] { (2, 2), (1, 1), (3, 1), (1, 3), (3, 3) }.All(at =>
+            frame.At<Vec3b>(rect.Y + rect.Height * at.Item2 / 4, rect.X + rect.Width * at.Item1 / 4) is { Item0: >= 240, Item1: >= 240, Item2: >= 240 });
+    }
+
     /// <summary>左上角是否有圆形返回按钮，派蒙菜单和聊天界面用它代替右上角的关闭按钮</summary>
     /// <remarks>与 ElementRecognition.GetChatBackButton 是同一个模板，但那个方法每次都重新读文件</remarks>
     internal static bool HasReturnButton(ImageRegion region) =>
         HasIcon(region, "UseRedeemCode", "esc_return_button.png", new Rect(0, 0, 160, 160), 0.72);
+
+    /// <summary>有没有退出秘境的红色门，和官方“返回主界面”认的是同一个</summary>
+    internal static bool HasExitDoor(ImageRegion region)
+    {
+        using var door = region.Find(ElementRecognition.Get("BtnExitDoor", region));
+        return door.IsExist();
+    }
 
     /// <summary>
     /// 左上角是否有对话记录图标。图标前的文字长短随语言变，横向留宽；纵向固定，只留几像素。
@@ -140,12 +174,19 @@ internal sealed class FrameStateReader : IDisposable
     internal static bool IsButtonPair(Rect cancel, Rect confirm, Size frame) =>
         confirm.X - cancel.X > frame.Width / 10 && Math.Abs(confirm.Y - cancel.Y) < frame.Height / 50;
 
+    private static bool HasIcon(ImageRegion region, string feature, string file, Rect area, double threshold)
+    {
+        using var icon = FindIcon(region, feature, file, area, threshold);
+        return icon.IsExist();
+    }
+
     /// <param name="region">整张游戏画面</param>
     /// <param name="feature">图片所在的功能目录</param>
     /// <param name="file">图片文件名</param>
     /// <param name="area">查找范围，按 1080P 写</param>
     /// <param name="threshold">相似度下限</param>
-    private static bool HasIcon(ImageRegion region, string feature, string file, Rect area, double threshold)
+    /// <param name="isRound">图标是圆的，只比圆圈里面，四角透出来的画面不管</param>
+    private static Region FindIcon(ImageRegion region, string feature, string file, Rect area, double threshold, bool isRound = false)
     {
         var recognitionObject = IconCache.GetOrAdd((file, new Size(region.Width, region.Height)), key =>
         {
@@ -156,11 +197,13 @@ internal sealed class FrameStateReader : IDisposable
             }
 
             var scale = GetScale(key.Size.Width);
+            var image = GameTaskManager.LoadAssetImage(feature, file, key.Size.Width, key.Size.Height);
             return new RecognitionObject
             {
                 Name = file,
                 RecognitionType = RecognitionTypes.TemplateMatch,
-                TemplateImageMat = GameTaskManager.LoadAssetImage(feature, file, key.Size.Width, key.Size.Height),
+                TemplateImageMat = image,
+                MaskMat = isRound ? CreateRoundMask(image.Size()) : null,
                 RegionOfInterest = new Rect((int)(area.X * scale), (int)(area.Y * scale), (int)(area.Width * scale), (int)(area.Height * scale))
                                    & new Rect(default, key.Size),
                 Threshold = threshold
@@ -169,11 +212,18 @@ internal sealed class FrameStateReader : IDisposable
         // 范围为空时，Find 会去找整张画面
         if (IsEmpty(recognitionObject.RegionOfInterest))
         {
-            return false;
+            return new Region();
         }
 
-        using var icon = region.Find(recognitionObject);
-        return icon.IsExist();
+        return region.Find(recognitionObject);
+    }
+
+    /// <summary>图标大小的掩码，只留正中的圆，边上留一像素多不比</summary>
+    private static Mat CreateRoundMask(Size size)
+    {
+        var mask = new Mat(size, MatType.CV_8UC1, Scalar.Black);
+        Cv2.Circle(mask, new Point(size.Width / 2, size.Height / 2), size.Width * 25 / 55, Scalar.White, -1);
+        return mask;
     }
 
     /// <summary>
@@ -202,7 +252,35 @@ internal sealed class FrameStateReader : IDisposable
     private static (string? Text, int? Y) ReadInteractPrompt(ImageRegion region)
     {
         using var key = region.Find(AutoPickAssets.Get(region, TaskContext.Instance().Config.AutoPickConfig.PickKey).PickRo);
-        return key.IsExist() ? (Bv.FindFKeyText(region).Trim(), key.Y * 1000 / region.Height) : (null, null);
+        return key.IsExist()
+            ? (ReadPromptText(Bv.FindFKeyText(region), region.SrcMat, key.ToRect(), ScreenTextOcr.Read), key.Y * 1000 / region.Height)
+            : (null, null);
+    }
+
+    /// <summary>交互键旁边的字。官方量出白字的边界后只认不找，边界量错了会认成空的，这时自己裁同一块再认一次</summary>
+    /// <param name="official">官方认出来的</param>
+    /// <param name="frame">整张画面</param>
+    /// <param name="key">交互键的位置</param>
+    /// <param name="read">识字</param>
+    internal static string ReadPromptText(string official, Mat frame, Rect key, Func<Mat, OcrResult> read)
+    {
+        var scale = GetScale(frame.Width);
+        return official.Trim() is { Length: > 0 } text
+            ? text
+            : ReadLine(frame, new Rect(key.X + (int)(115 * scale), key.Y, (int)(285 * scale), key.Height), read);
+    }
+
+    /// <summary>认一行字，分成几段的从左到右接起来</summary>
+    private static string ReadLine(Mat frame, Rect area, Func<Mat, OcrResult> read)
+    {
+        area &= new Rect(0, 0, frame.Width, frame.Height);
+        if (IsEmpty(area))
+        {
+            return string.Empty;
+        }
+
+        using var part = new Mat(frame, area);
+        return string.Concat(read(part).Regions.OrderBy(x => x.Rect.Center.X).Select(x => x.Text)).Trim();
     }
 
     /// <summary>对话里高亮的选项。交互键的位置和大世界里不同</summary>
@@ -215,16 +293,8 @@ internal sealed class FrameStateReader : IDisposable
         }
 
         var scale = GetScale(region.Width);
-        var y = key.Y * 1000 / region.Height;
-        var area = new Rect(key.X + (int)(110 * scale), key.Y - (int)(6 * scale), (int)(560 * scale), key.Height + (int)(12 * scale))
-                   & new Rect(0, 0, region.Width, region.Height);
-        if (IsEmpty(area))
-        {
-            return (string.Empty, y);
-        }
-
-        using var text = new Mat(region.SrcMat, area);
-        return (string.Concat(ScreenTextOcr.Read(text).Regions.OrderBy(x => x.Rect.Center.X).Select(x => x.Text)).Trim(), y);
+        var area = new Rect(key.X + (int)(110 * scale), key.Y - (int)(6 * scale), (int)(560 * scale), key.Height + (int)(12 * scale));
+        return (ReadLine(region.SrcMat, area, ScreenTextOcr.Read), key.Y * 1000 / region.Height);
     }
 
     /// <summary>相对 1080P 的比例，和识别图缩放的比例一致</summary>

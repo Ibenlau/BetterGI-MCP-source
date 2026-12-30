@@ -153,7 +153,7 @@ internal sealed class MovementActions(IActionGame game)
             await guard.DelayAsync(TimeSpan.FromMilliseconds(400)).ConfigureAwait(false);
             var state = game.ReadState();
             outcome.Details["prompt"] = state.InteractPrompt;
-            if (state.InteractPrompt is not null || state.Scene != FrameScenes.World || i == 4)
+            if (state.InteractPrompt is not null || !state.Scene.IsPlaying() || i == 4)
             {
                 return;
             }

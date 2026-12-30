@@ -58,6 +58,9 @@ internal sealed class ControlScriptRunner(
     /// <summary>是否正在运行。等待游戏进入主界面时还没有占用任务锁，也算在内</summary>
     internal bool IsRunning => _current is { Running: true };
 
+    /// <summary>正在跑 AI 自己挑的路线，或 AI 脚本。JS 脚本和配置组不算：它们是照官方的样子写的，AI 启动的和用户自己启动的要一样</summary>
+    internal bool IsRunningOwnRoutes => _current is { Running: true, Kind: RouteKind or AiScriptKind };
+
     /// <summary>控制口和 BetterGI 重启后接着跑时共用</summary>
     internal static ControlScriptRunner Instance => Shared.Value;
 
@@ -230,7 +233,10 @@ internal sealed class ControlScriptRunner(
             {
                 Results = results,
                 Notes = note is null ? run.Notes : [note],
-                Problem = run.Problem ?? (!run.Cancelled && results.All(x => x.Status == "not_run") ? "没有执行，原因见 BetterGI 日志" : null)
+                Problem = run.Problem ?? (run.Cancelled ? null
+                    : results.All(x => x.Status == "not_run") ? "没有执行，原因见 BetterGI 日志"
+                    : records.LastOrDefault(x => x is not null) is { } last && giveUps.IsMapClosed(last) ? MapGate.Advice
+                    : null)
             };
         });
     }
@@ -347,6 +353,11 @@ internal sealed class ControlScriptRunner(
         {
             try
             {
+                if (await MapGate.IsInDomainAsync(ct))
+                {
+                    throw new InvalidOperationException("现在在秘境里，没有数：BetterGI 数背包前后都要回大世界，会退出秘境，这次的进度会作废。出了秘境再数。");
+                }
+
                 var known = names.Where(x => ItemMetadataCache.TryGetPage(x, out _)).ToList();
                 var counts = known.Count == 0
                     ? []

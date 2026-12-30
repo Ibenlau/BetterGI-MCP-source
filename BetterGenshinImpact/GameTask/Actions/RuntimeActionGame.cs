@@ -123,9 +123,15 @@ internal sealed class RuntimeActionGame(
         Thread.Sleep(20);
 
         // 点下去之前确认光标真的到了，并且下面就是游戏窗口
-        return User32.GetCursorPos(out var actual)
-               && Math.Abs(actual.X - target.X) <= 3 && Math.Abs(actual.Y - target.Y) <= 3
-               && IsOnGame(runtime, actual);
+        var isThere = User32.GetCursorPos(out var actual)
+                      && Math.Abs(actual.X - target.X) <= 3 && Math.Abs(actual.Y - target.Y) <= 3
+                      && IsOnGame(runtime, actual);
+        if (isThere)
+        {
+            AiStatus.Instance.NoteClick(x, y);
+        }
+
+        return isThere;
     }
 
     public (int X, int Y)? GetCursor() => GetCursor(runtime);
@@ -156,7 +162,12 @@ internal sealed class RuntimeActionGame(
 
     public void Scroll(int clicks) => InputHub.Foreground.Mouse.VerticalScroll(clicks);
 
-    public FrameState ReadState() => observer.ReadState(runtime);
+    public FrameState ReadState()
+    {
+        var state = observer.ReadState(runtime);
+        AiStatus.Instance.NotePrompt(state);
+        return state;
+    }
 
     public double? ReadYaw() => observer.ReadYaw(runtime);
 
@@ -189,13 +200,20 @@ internal sealed class RuntimeActionGame(
 
     public bool HasReturnButton() => observer.HasReturnButton(runtime);
 
+    public bool HasExitDoor() => observer.HasExitDoor(runtime);
+
     public byte[] ReadThumbnail() => observer.ReadThumbnail(runtime);
 
     public byte[] ReadDetailThumbnail() => observer.ReadThumbnail(runtime, ActionTools.DetailWidth, ActionTools.DetailHeight);
 
     public Mat ReadGrayFrame() => observer.ReadGray(runtime, TargetTracker.FrameSize);
 
-    public GuideTrail ReadGuideTrail(bool fromAbove) => observer.ReadFrame(runtime, frame => GuideTrail.Find(frame, fromAbove));
+    public GuideTrail ReadGuideTrail(bool fromAbove)
+    {
+        var trail = observer.ReadFrame(runtime, frame => GuideTrail.Find(frame, fromAbove));
+        AiStatus.Instance.NoteTrail(trail);
+        return trail;
+    }
 
     public Task<GameObservation> ObserveGuideAsync(GuideTrail trail, CancellationToken cancellationToken)
     {
@@ -223,7 +241,7 @@ internal sealed class RuntimeActionGame(
 
     public Task FightAsync(TimeSpan duration, CancellationToken cancellationToken) => BuiltInTasks.FightAsync(duration, cancellationToken);
 
-    public Task<TeleportResult> TeleportAsync(string to, CancellationToken cancellationToken) => BuiltInTasks.TeleportAsync(to, cancellationToken);
+    public Task TeleportAsync(string to, Action<TeleportResult> chosen, CancellationToken cancellationToken) => BuiltInTasks.TeleportAsync(to, chosen, cancellationToken);
 
     public Task FollowPathAsync(string file, CancellationToken cancellationToken) => BuiltInTasks.FollowPathAsync(file, cancellationToken);
 

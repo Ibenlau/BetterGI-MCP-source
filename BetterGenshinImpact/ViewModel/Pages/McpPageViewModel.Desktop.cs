@@ -24,9 +24,6 @@ public partial class McpPageViewModel
 
     public bool IsRootInstance => InstanceBootstrap.Current.Context.IsRoot;
 
-    /// <summary>AI 在分身里操作，而这是主桌面的那一份</summary>
-    private bool IsAiElsewhere => IsRootInstance && Desktop.IsChild;
-
     public bool IsOnMainDesktop
     {
         get => !Desktop.IsChild;

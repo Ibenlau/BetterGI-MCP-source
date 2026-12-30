@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using BetterGenshinImpact.GameTask.Actions;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.Observation;
 using Vanara.PInvoke;
@@ -61,6 +62,112 @@ public sealed class TaskActionsTests
         Assert.Empty(game.Pressed); // 只有去神像才走近
     }
 
+    /// <summary>
+    /// 秘境、对话里打不开大地图。这时交给官方去传，它会“返回主界面”，把人带出秘境，所以自己按一次地图键没反应就照实报错
+    /// </summary>
+    [Theory]
+    [InlineData(FrameScenes.Domain)]
+    [InlineData(FrameScenes.Dialog)]
+    public async Task Teleport_ShouldGiveUp_WhenMapStaysClosed(string scene)
+    {
+        var isHandedOver = false;
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene) };
+        game.BuiltInTask = _ => Task.FromResult(isHandedOver = true);
+
+        var outcome = await Run(game, new GameAction { Kind = "teleport", To = "statue" });
+
+        Assert.False(isHandedOver);
+        Assert.Equal([User32.VK.VK_M], game.Pressed);
+        Assert.Equal(ActionStopReasons.Failed, outcome.StopReason);
+        Assert.Contains("开不了大地图", (string)outcome.Details["problem"]!);
+        Assert.False(outcome.Details.ContainsKey("to"));
+    }
+
+    /// <summary>没认出是哪里，但按一次地图键就打开了；停在菜单里的，先按 Esc 回去。都照常传送</summary>
+    [Theory]
+    [InlineData(FrameScenes.Unknown, User32.VK.VK_M, FrameScenes.Map)]
+    [InlineData(FrameScenes.Menu, User32.VK.VK_ESCAPE, FrameScenes.World)]
+    public async Task Teleport_ShouldGoOn_WhenMapCanOpen(string start, User32.VK key, string next)
+    {
+        var scene = start;
+        var startedAt = string.Empty;
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene) };
+        game.KeyPressed = _ => scene = next;
+        game.BuiltInTask = _ => Task.FromResult(startedAt = scene);
+
+        var outcome = await Run(game, new GameAction { Kind = "teleport", To = "雪山" });
+
+        Assert.True(outcome.Completed);
+        Assert.Equal([key], game.Pressed);
+        Assert.Equal(next, startedAt);
+    }
+
+    /// <summary>普通秘境里大地图打得开，会直接离开秘境。照常传送，但要提醒；从大世界动身的不提</summary>
+    [Theory]
+    [InlineData(FrameScenes.Domain, true)]
+    [InlineData(FrameScenes.World, false)]
+    public async Task Teleport_ShouldWarn_WhenLeavingDomain(string start, bool isWarned)
+    {
+        var scene = start;
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene) };
+        game.KeyPressed = _ => scene = FrameScenes.Map;
+        game.BuiltInTask = _ => Task.FromResult(scene = FrameScenes.World);
+
+        var outcome = await Run(game, new GameAction { Kind = "teleport", To = "雪山" });
+
+        Assert.True(outcome.Completed);
+        Assert.Equal(isWarned, outcome.Details.ContainsKey("warnings"));
+    }
+
+    /// <summary>落地就进了剧情，左上角一直没有派蒙，官方会一直等到时限</summary>
+    [Fact]
+    public async Task Teleport_ShouldFinish_WhenLandingInStory()
+    {
+        var scene = FrameScenes.World;
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene), Position = new MapPoint("Teyvat", -1019, 1177) };
+        game.BuiltInTask = async token =>
+        {
+            foreach (var next in new[] { FrameScenes.Map, FrameScenes.Loading, FrameScenes.Dialog })
+            {
+                scene = next;
+                await Task.Delay(next == FrameScenes.Dialog ? 20000 : 400, token);
+            }
+        };
+
+        var outcome = await Run(game, new GameAction { Kind = "teleport", To = "statue" }).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(outcome.Completed);
+        Assert.Equal("statue旁边的锚点", outcome.Details["to"]);
+        Assert.Equal(FrameScenes.Dialog, outcome.Details["landed"]);
+        Assert.Empty(game.Pressed); // 在剧情里，走不到神像跟前
+    }
+
+    /// <summary>什么时候才算落地。w 大世界，m 地图，l 加载，b 黑屏，t 剧情，d 秘境，u 认不出</summary>
+    [Theory]
+    [InlineData('w', "mmllttt", true)]
+    [InlineData('w', "mmbddd", true)]
+    [InlineData('w', "mmutttttttttt", true)] // 很短的加载漏看了，多看几次才算
+    [InlineData('w', "mmttt", false)]
+    [InlineData('w', "tttttttttttt", false)] // 地图还没打开，是动身前的剧情
+    [InlineData('w', "mmllttmmddd", false)] // 没传成，官方又打开了地图
+    [InlineData('w', "mmllttuttu", false)] // 一闪而过的不算
+    [InlineData('d', "mmdddddddddddd", false)] // 本来就在秘境里，地图关了还是原来的画面
+    [InlineData('d', "mmllddd", true)]
+    public void LandingWatch_ShouldNotTakeStartForLanding(char start, string seen, bool expected)
+    {
+        var watch = new LandingWatch(ToState(start).Scene);
+        Assert.Equal(expected, seen.Select(x => watch.IsLanded(ToState(x))).ToList()[^1]);
+
+        static FrameState ToState(char x) => new()
+        {
+            Scene = x switch
+            {
+                'w' => FrameScenes.World, 'm' => FrameScenes.Map, 'l' => FrameScenes.Loading, 't' => FrameScenes.Dialog, 'd' => FrameScenes.Domain, _ => FrameScenes.Unknown
+            },
+            Blank = x == 'b'
+        };
+    }
+
     /// <summary>落在神像旁边的假游戏，按住前进就朝镜头方向走</summary>
     private static FakeActionGame LandAt(double x, double y, bool isBlocked = false)
     {
@@ -82,7 +189,8 @@ public sealed class TaskActionsTests
         using var guard = new ActionGuard(game, TimeSpan.FromSeconds(20), CancellationToken.None);
         try
         {
-            await new TaskActions(game, Points) { HealTime = TimeSpan.Zero }.TeleportAsync(new GameAction { Kind = "teleport", To = "statue" }, guard, outcome);
+            await new TaskActions(game, Points) { HealTime = TimeSpan.Zero }.TeleportAsync(
+                new GameAction { Kind = "teleport", To = "statue" }, FakeActionGame.World(), guard, outcome);
         }
         catch (OperationCanceledException) when (guard.StopReason is not null)
         {
@@ -243,6 +351,160 @@ public sealed class TaskActionsTests
         Assert.Equal(false, (await Run(game, action)).Details["timeUp"]);
         game.BuiltInTask = _ => Task.Delay(300);
         Assert.Equal(true, (await Run(game, action)).Details["timeUp"]);
+    }
+
+    /// <summary>秘境里有人倒下，官方照样要去神像，地图打不开就会退出秘境。看到倒下就停手，不等它去</summary>
+    [Fact]
+    public async Task Fight_ShouldStopAtOnce_WhenDefeatedInDomain()
+    {
+        var scene = FrameScenes.Domain;
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene) };
+        game.BuiltInTask = async token =>
+        {
+            scene = FrameScenes.Defeated;
+            await Task.Delay(TimeSpan.FromSeconds(10), token);
+        };
+        var clock = Stopwatch.StartNew();
+
+        var outcome = await Run(game, new GameAction { Kind = "fight" });
+
+        Assert.InRange(clock.Elapsed.TotalSeconds, 0, 3);
+        Assert.Equal(ActionStopReasons.Failed, outcome.StopReason);
+        Assert.Contains("没有去七天神像", (string)outcome.Details["problem"]!);
+    }
+
+    /// <summary>
+    /// 官方看到倒下马上按 Esc 关掉提示，我们可能没看到。它打不开地图后再按 Esc，弹出退出门，要赶在它点之前停手。
+    /// 门后面的秘境图标可能还认得出。有一次没截到画面，接着看
+    /// </summary>
+    [Theory]
+    [InlineData(FrameScenes.Menu)]
+    [InlineData(FrameScenes.Domain)]
+    public async Task Fight_ShouldStopBeforeLeavingDomain_WhenDefeatWasMissed(string sceneWithDoor)
+    {
+        var scene = FrameScenes.Domain;
+        var (looks, hasLeft) = (0, false);
+        var game = new FakeActionGame
+        {
+            State = () => FakeActionGame.Scene(scene),
+            ExitDoor = () => ++looks > 1 ? true : throw new InvalidOperationException("没截到")
+        };
+        game.BuiltInTask = async token =>
+        {
+            scene = sceneWithDoor;
+            await Task.Delay(TimeSpan.FromSeconds(3), token);
+            hasLeft = true;
+        };
+
+        var outcome = await Run(game, new GameAction { Kind = "fight" });
+
+        Assert.False(hasLeft);
+        Assert.Contains("没有去七天神像", (string)outcome.Details["problem"]!);
+    }
+
+    /// <summary>
+    /// 开打时看不出人在哪：换到倒下的角色弹出了复苏提示，开着菜单，或刚进秘境还在加载。提示和菜单先关掉再看。
+    /// 秘境里照样要停手；后来看到是大世界的，由官方去神像
+    /// </summary>
+    [Theory]
+    [InlineData(FrameScenes.Defeated, FrameScenes.Domain, true)]
+    [InlineData(FrameScenes.Menu, FrameScenes.Domain, true)]
+    [InlineData(FrameScenes.Loading, FrameScenes.Domain, true)]
+    [InlineData(FrameScenes.Defeated, FrameScenes.World, false)]
+    [InlineData(FrameScenes.Loading, FrameScenes.World, false)]
+    [InlineData(FrameScenes.Unknown, FrameScenes.World, false)]
+    public async Task Fight_ShouldFindOutWhereItIs(string start, string place, bool isStopped)
+    {
+        var isClosedFirst = start is FrameScenes.Defeated or FrameScenes.Menu;
+        var (scene, sceneAtStart) = (start, "");
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene) };
+        game.KeyPressed = _ => scene = place;
+        game.BuiltInTask = async token =>
+        {
+            sceneAtStart = scene;
+            await Task.Delay(200, token);
+            scene = place;
+            await Task.Delay(500, token);
+            scene = FrameScenes.Defeated;
+            await Task.Delay(1000, token);
+            throw new RetryException("检测到复苏界面，存在角色被击败，前往七天神像复活");
+        };
+
+        var outcome = await Run(game, new GameAction { Kind = "fight" });
+
+        Assert.Equal(isStopped, ((string)outcome.Details["problem"]!).Contains("没有去七天神像"));
+        Assert.Equal(isClosedFirst ? place : start, sceneAtStart);
+        User32.VK[] pressed = isClosedFirst ? [User32.VK.VK_ESCAPE] : [];
+        Assert.Equal(pressed, game.Pressed);
+    }
+
+    /// <summary>全队倒下时复苏界面按 Esc 关不掉，大世界里也一样。不开打，直接说该点“复苏”</summary>
+    [Fact]
+    public async Task Fight_ShouldAskToRevive_WhenWholePartyIsDown()
+    {
+        var hasFought = false;
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(FrameScenes.Defeated) };
+        game.BuiltInTask = _ => { hasFought = true; return Task.CompletedTask; };
+
+        var outcome = await Run(game, new GameAction { Kind = "fight" });
+
+        Assert.False(hasFought);
+        Assert.Contains("点“复苏”", (string)outcome.Details["problem"]!);
+    }
+
+    /// <summary>打完前官方会开一下队伍界面，看还在不在战斗，不能当成要退出秘境</summary>
+    [Fact]
+    public async Task Fight_ShouldGoOn_WhenMenuIsNotExit()
+    {
+        var scene = FrameScenes.Domain;
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene) };
+        game.BuiltInTask = async token =>
+        {
+            scene = FrameScenes.Menu;
+            await Task.Delay(500, token);
+            scene = FrameScenes.Domain;
+        };
+
+        Assert.True((await Run(game, new GameAction { Kind = "fight" })).Completed);
+    }
+
+    /// <summary>大世界里由官方去神像。它不管传没传成都说同一句，要提醒看画面</summary>
+    [Fact]
+    public async Task Fight_ShouldLetOfficialRecover_WhenDefeatedInWorld()
+    {
+        var scene = FrameScenes.World;
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene) };
+        game.BuiltInTask = async token =>
+        {
+            scene = FrameScenes.Defeated;
+            await Task.Delay(500, token);
+            throw new RetryException("检测到复苏界面，存在角色被击败，前往七天神像复活");
+        };
+
+        var outcome = await Run(game, new GameAction { Kind = "fight" });
+
+        var problem = (string)outcome.Details["problem"]!;
+        Assert.StartsWith("检测到复苏界面", problem);
+        Assert.Contains("以画面为准", problem);
+    }
+
+    /// <summary>官方有没人等的走位任务：按下方向键，过一秒再抬起，中途取消就不抬了。战斗正常打完不能取消它</summary>
+    [Theory]
+    [InlineData(FrameScenes.World)]
+    [InlineData(FrameScenes.Domain)]
+    public async Task Fight_ShouldLetLeftoverTaskReleaseKey(string scene)
+    {
+        var leftover = Task.CompletedTask;
+        var game = new FakeActionGame { State = () => FakeActionGame.Scene(scene) };
+        game.BuiltInTask = token =>
+        {
+            leftover = Task.Delay(500, token);
+            return Task.CompletedTask;
+        };
+
+        Assert.True((await Run(game, new GameAction { Kind = "fight" })).Completed);
+
+        await leftover; // 被取消时会抛异常
     }
 
     [Fact]

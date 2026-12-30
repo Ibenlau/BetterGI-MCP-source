@@ -22,15 +22,17 @@ public sealed class GameActionExecutorTests
         Assert.Empty(game.Held);
     }
 
-    /// <summary>滑过头、提示消失后，要退回能交互的位置</summary>
-    [Fact]
-    public async Task Move_ShouldStepBackWhenPromptIsLost()
+    /// <summary>滑过头、提示消失后，要退回能交互的位置，秘境里也一样</summary>
+    [Theory]
+    [InlineData(FrameScenes.World)]
+    [InlineData(FrameScenes.Domain)]
+    public async Task Move_ShouldStepBackWhenPromptIsLost(string scene)
     {
         FakeActionGame game = null!;
         var reads = 0;
         game = new FakeActionGame
         {
-            State = () => FakeActionGame.World(game.Pressed.Contains(User32.VK.VK_S) || Interlocked.Increment(ref reads) == 3 ? "调查" : null)
+            State = () => FakeActionGame.Playing(scene, game.Pressed.Contains(User32.VK.VK_S) || Interlocked.Increment(ref reads) == 3 ? "调查" : null)
         };
         var outcome = await Run(game, new GameAction { Kind = "move", Direction = "forward", Seconds = 2, StopAtPrompt = true });
 

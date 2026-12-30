@@ -1,3 +1,4 @@
+using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.GameTask.Observation;
 using OpenCvSharp;
 
@@ -216,6 +217,33 @@ public class FrameStateReaderTests
     {
         Rect cancel = new(cancelX, cancelY, 40, 40), confirm = new(confirmX, confirmY, 40, 40);
         Assert.Equal(expected, FrameStateReader.IsButtonPair(cancel, confirm, new Size(width, height)));
+    }
+
+    /// <summary>交互键在，官方却没认出字时，自己裁键右边同一块再认一次；官方认出来的照用，不多认</summary>
+    [Theory]
+    [InlineData("调查", 1920, "调查", 0)]
+    [InlineData("", 1920, "启动", 1)]
+    [InlineData(" ", 1280, "启动", 1)]
+    public void ReadPromptText_ShouldReadAgainOnlyWhenEmpty(string official, int width, string expected, int reads)
+    {
+        var scale = width / 1920d;
+        using var frame = new Mat(width * 9 / 16, width, MatType.CV_8UC3, Scalar.Black);
+        var key = new Rect((int)(1100 * scale), (int)(540 * scale), (int)(33 * scale), (int)(32 * scale));
+        // 键右边 115 起的那一块是白的，裁偏了就不会全白
+        Cv2.Rectangle(frame, new Rect(key.X + (int)(115 * scale), key.Y, (int)(285 * scale), key.Height), Scalar.White, -1);
+        var count = 0;
+
+        var text = FrameStateReader.ReadPromptText(official, frame, key, part =>
+        {
+            count++;
+            Assert.Equal(new Size((int)(285 * scale), key.Height), part.Size());
+            Assert.Equal(255, Cv2.Mean(part).Val0);
+            return new OcrResult([Word("动", 80), Word("启", 40)]);
+        });
+
+        Assert.Equal((expected, reads), (text, count));
+
+        static OcrResultRegion Word(string text, int x) => new(new RotatedRect(new Point2f(x, 16), new Size2f(30, 20), 0), text, 0.9f);
     }
 
     /// <summary>

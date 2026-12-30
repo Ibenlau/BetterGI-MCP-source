@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Simulator.Extensions;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoTrackPath.Model;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
@@ -55,14 +56,62 @@ internal sealed class TaskActions(IActionGame game, IEnumerable<GiTpPosition>? t
     /// <summary>路线认不出位置而放弃时，结果里的错误码</summary>
     internal const string RouteLost = "route_lost";
 
-    /// <summary>跑路线时每隔这么久看一次有没有进入指定的界面</summary>
+    /// <summary>打不开大地图、没法传送时，结果里的错误码</summary>
+    internal const string MapClosed = "map_closed";
+
+    /// <summary>按了地图键后最多等这么久，和官方打开大地图时一样</summary>
+    private static readonly TimeSpan MapWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>传送前正在加载的，最多等这么久</summary>
+    private static readonly TimeSpan LoadingWait = TimeSpan.FromSeconds(10);
+
+    /// <summary>边做边看画面时，每隔这么久看一次</summary>
     private static readonly TimeSpan WatchInterval = TimeSpan.FromMilliseconds(100);
 
-    internal async Task FightAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome)
+    internal async Task FightAsync(GameAction action, FrameState before, ActionGuard guard, GameActionOutcome outcome)
     {
         var duration = action.SecondsOr(DefaultFightSeconds);
         var stopwatch = Stopwatch.StartNew();
-        await RunAsync(() => game.FightAsync(duration, guard.Token), guard, outcome).ConfigureAwait(false);
+        await RunAsync(async () =>
+        {
+            if (before.Scene is FrameScenes.Menu or FrameScenes.Defeated)
+            {
+                // 开着菜单、复苏提示时看不出人在哪，先关掉再看
+                await game.ReturnToPlayingAsync(guard).ConfigureAwait(false);
+                before = game.ReadState();
+                if (before.Scene == FrameScenes.Defeated)
+                {
+                    outcome.Fail("复苏界面关不掉，多半是全队都倒下了，没有开打。看画面点“复苏”，再决定接着打还是重来。");
+                    return;
+                }
+
+                stopwatch.Restart();
+            }
+
+            var isWorld = before.Scene == FrameScenes.World;
+            try
+            {
+                var (isStopped, _, _) = await WatchAsync(token => game.FightAsync(duration, token), isWorld ? null : MustStop, null, guard).ConfigureAwait(false);
+                if (isStopped)
+                {
+                    outcome.Fail("有角色倒下或落水，已经停手，没有去七天神像：这里多半开不了大地图。退出秘境的框开着就先用 back 关掉，再看画面用食物复活；要重来就自己退出，这次的进度会作废。");
+                }
+            }
+            catch (RetryException exception)
+            {
+                // 传没传成，官方说的都是同一句“前往七天神像复活”
+                throw new RetryException($"{exception.Message}。有没有传过去以画面为准。");
+            }
+
+            // 有人倒下、落水后官方总要去神像。秘境、剧情挑战里地图打不开，会站着挨打二十来秒，再被带出秘境，所以看到倒下就停手。
+            // 官方看到倒下马上按 Esc 关掉提示，我们可能没看到，所以还要看退出门：它按 Esc 弹出门后，要等 0.9 秒才去点。
+            // 门后面的秘境图标可能还认得出，所以每次都找。开打时看不出在哪（例如还在加载）、后来看到是大世界的，照旧交给官方
+            bool MustStop(FrameState state)
+            {
+                isWorld |= state.Scene == FrameScenes.World;
+                return !isWorld && (state.Scene == FrameScenes.Defeated || game.TryHasExitDoor());
+            }
+        }, guard, outcome).ConfigureAwait(false);
         outcome.Details["seconds"] = Math.Round(stopwatch.Elapsed.TotalSeconds, 1);
         if (outcome.StopReason is null)
         {
@@ -73,12 +122,34 @@ internal sealed class TaskActions(IActionGame game, IEnumerable<GiTpPosition>? t
         }
     }
 
-    internal async Task TeleportAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome)
+    internal async Task TeleportAsync(GameAction action, FrameState before, ActionGuard guard, GameActionOutcome outcome)
     {
+        var isStory = false;
         await RunAsync(async () =>
         {
-            var result = await game.TeleportAsync(action.To!, guard.Token).ConfigureAwait(false);
-            outcome.Details["to"] = result.To;
+            if (await PrepareMapAsync(before, guard).ConfigureAwait(false) is not { } start)
+            {
+                outcome.Details["code"] = MapClosed;
+                outcome.Fail("这里开不了大地图，没有传送，也没有替你退出。多半在秘境、剧情挑战或对话里，也可能停在复苏界面。残血先用食物；要离开就看画面自己退出，这次的进度会作废。");
+                return;
+            }
+
+            TeleportResult? result = null;
+            var landing = new LandingWatch(start);
+            (isStory, _, _) = await WatchAsync(token => game.TeleportAsync(action.To!, x => result = x, token),
+                state => result is not null && landing.IsLanded(state), null, guard).ConfigureAwait(false);
+            outcome.Details["to"] = result!.To;
+            if (start == FrameScenes.Domain)
+            {
+                // 普通秘境里大地图打得开，挑战打到一半也能直接传走
+                outcome.Warn("动身前在秘境里，传送后已经离开，里面没打完的挑战作废了，要打得重新进去。");
+            }
+
+            if (isStory)
+            {
+                outcome.Details["landed"] = landing.Scene;
+            }
+
             if (result.Others.Count > 0 && action.To is not (TeleportTargets.Statue or TeleportTargets.Nearest))
             {
                 // 同名的常有好几个，去的不一定是想去的那个。把名字给出来，才能换个说法指定
@@ -88,8 +159,51 @@ internal sealed class TaskActions(IActionGame game, IEnumerable<GiTpPosition>? t
         }, guard, outcome).ConfigureAwait(false);
         if (action.To == TeleportTargets.Statue && outcome.StopReason is null)
         {
+            if (isStory)
+            {
+                outcome.Warn("已经传送到神像旁，但落地就进了剧情或秘境，没有走到神像跟前，也没等回血。");
+                return;
+            }
+
             await RunAsync(() => ApproachStatueAsync(guard, outcome), guard, outcome).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// 传送前看这里开不开得了大地图。打不开时官方会去“返回主界面”，看到红色的退出门就点，人被带出秘境，进度作废，
+    /// 所以不在大世界时先自己按一次地图键，打开了再交给它。按了没反应才算打不开，不凭认出的界面下结论
+    /// </summary>
+    /// <returns>动身前的界面，打不开时为 null</returns>
+    private async Task<string?> PrepareMapAsync(FrameState before, ActionGuard guard)
+    {
+        var state = before;
+        if (IsLoading(state))
+        {
+            // 加载时按键没有用
+            await game.WaitUntilAsync(() => !IsLoading(state = game.ReadState()), LoadingWait, guard).ConfigureAwait(false);
+        }
+
+        if (state.Scene is FrameScenes.Menu or FrameScenes.Defeated)
+        {
+            await game.ReturnToPlayingAsync(guard).ConfigureAwait(false);
+            state = game.ReadState();
+        }
+
+        if (state.Scene is FrameScenes.World or FrameScenes.Map)
+        {
+            return state.Scene;
+        }
+
+        await guard.PressAsync(game.RequireKey(GIActions.OpenMap), ActionTools.TapDuration).ConfigureAwait(false);
+        if (await game.WaitUntilAsync(() => game.ReadState().Scene == FrameScenes.Map, MapWait, guard).ConfigureAwait(false))
+        {
+            return state.Scene;
+        }
+
+        // 已经认出是大世界的，刚才只是一时没认出来，照旧交给官方
+        return game.ReadState().Scene == FrameScenes.World ? FrameScenes.World : null;
+
+        static bool IsLoading(FrameState state) => state.Blank || state.Scene == FrameScenes.Loading;
     }
 
     /// <summary>有的神像落地后还要走近几步才回血、复活。已经传送到了，走不过去只提醒</summary>
@@ -212,49 +326,9 @@ internal sealed class TaskActions(IActionGame game, IEnumerable<GiTpPosition>? t
     private async Task FollowUntilAsync(GameAction action, ActionGuard guard, GameActionOutcome outcome)
     {
         var scene = action.Until?.Scene;
-        if (scene is null && action.Seconds is null)
-        {
-            await game.FollowPathAsync(action.File!, guard.Token).ConfigureAwait(false);
-            return;
-        }
-
-        // 时限只看时钟，不经过截图：截图失败或很慢时，到点照样停
-        using var limit = new CancellationTokenSource(action.Seconds is { } seconds ? TimeSpan.FromSeconds(seconds) : Timeout.InfiniteTimeSpan);
-        using var early = CancellationTokenSource.CreateLinkedTokenSource(guard.Token, limit.Token);
-        var (isReached, isLate, missed) = (false, false, 0);
-        var watching = scene is null ? Task.CompletedTask : Task.Run(async () =>
-        {
-            for (var seen = 0; seen < 2;)
-            {
-                await Task.Delay(WatchInterval, early.Token).ConfigureAwait(false);
-                if (game.TryReadState() is { } state)
-                {
-                    seen = state.Scene == scene ? seen + 1 : 0;
-                }
-                else
-                {
-                    missed++;
-                }
-            }
-
-            isReached = true;
-            await early.CancelAsync().ConfigureAwait(false);
-        }, CancellationToken.None);
-        try
-        {
-            await game.FollowPathAsync(action.File!, early.Token).ConfigureAwait(false);
-        }
-        catch (Exception) when ((isReached || limit.IsCancellationRequested) && guard.StopReason is null)
-        {
-            // 是上面主动停的，下面写明原因
-            isLate = !isReached;
-        }
-        finally
-        {
-            await early.CancelAsync().ConfigureAwait(false);
-            await watching.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-        }
-
+        var seen = 0;
+        var (isReached, isLate, missed) = await WatchAsync(token => game.FollowPathAsync(action.File!, token),
+            scene is null ? null : state => (seen = state.Scene == scene ? seen + 1 : 0) >= 2, action.Seconds, guard).ConfigureAwait(false);
         if (missed > 0)
         {
             outcome.Warn($"路上有 {missed} 次没截到画面，已跳过。");
@@ -270,6 +344,64 @@ internal sealed class TaskActions(IActionGame game, IEnumerable<GiTpPosition>? t
         }
     }
 
+    /// <summary>
+    /// 让 BetterGI 做一件事，边做边看画面，看到了要等的或到了时限就停下它。
+    /// 自己做完的不取消给它的令牌：官方有没人等的走位任务，按下方向键一秒后才抬起，取消了就不抬了
+    /// </summary>
+    /// <param name="run">要做的事，按给它的令牌停下</param>
+    /// <param name="isSeen">每截到一次画面问一遍，看到了没有。不给就不看</param>
+    /// <param name="seconds">时限，不给就只受整个动作的时限约束</param>
+    /// <param name="guard">动作的看护</param>
+    /// <returns>是不是看到了；是不是到时限被停下的；有几次没截到画面</returns>
+    private async Task<(bool IsSeen, bool IsLate, int Missed)> WatchAsync(
+        Func<CancellationToken, Task> run, Func<FrameState, bool>? isSeen, double? seconds, ActionGuard guard)
+    {
+        if (isSeen is null && seconds is null)
+        {
+            await run(guard.Token).ConfigureAwait(false);
+            return (false, false, 0);
+        }
+
+        // 时限只看时钟，不经过截图：截图失败或很慢时，到点照样停
+        using var limit = new CancellationTokenSource(seconds is { } value ? TimeSpan.FromSeconds(value) : Timeout.InfiniteTimeSpan);
+        using var early = CancellationTokenSource.CreateLinkedTokenSource(guard.Token, limit.Token);
+        using var watch = CancellationTokenSource.CreateLinkedTokenSource(early.Token);
+        var (hasSeen, isLate, missed) = (false, false, 0);
+        var watching = isSeen is null ? Task.CompletedTask : Task.Run(async () =>
+        {
+            while (!hasSeen)
+            {
+                await Task.Delay(WatchInterval, watch.Token).ConfigureAwait(false);
+                if (game.TryReadState() is { } state)
+                {
+                    hasSeen = isSeen(state);
+                }
+                else
+                {
+                    missed++;
+                }
+            }
+
+            await early.CancelAsync().ConfigureAwait(false);
+        }, CancellationToken.None);
+        try
+        {
+            await run(early.Token).ConfigureAwait(false);
+        }
+        catch (Exception) when ((hasSeen || limit.IsCancellationRequested) && guard.StopReason is null)
+        {
+            // 是上面主动停的，原因由调用方写明
+            isLate = !hasSeen;
+        }
+        finally
+        {
+            await watch.CancelAsync().ConfigureAwait(false);
+            await watching.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        return (hasSeen, isLate, missed);
+    }
+
     /// <summary>现有功能用各种异常表示没做成，原因照实告诉客户端。动作被停止时以看护的原因为准</summary>
     private static async Task RunAsync(Func<Task> run, ActionGuard guard, GameActionOutcome outcome)
     {
@@ -283,9 +415,9 @@ internal sealed class TaskActions(IActionGame game, IEnumerable<GiTpPosition>? t
         }
         catch (Exception exception) when (exception is not GameActionRejectedException)
         {
-            if (exception is RouteLostException)
+            if (exception is RouteLostException or MapClosedException)
             {
-                outcome.Details["code"] = RouteLost;
+                outcome.Details["code"] = exception is RouteLostException ? RouteLost : MapClosed;
             }
 
             outcome.Fail(exception.Message);

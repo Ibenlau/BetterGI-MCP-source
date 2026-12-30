@@ -37,6 +37,38 @@ public sealed class ScreenTextOcrTests
         Assert.All(buttons, button => Assert.Contains(texts, text => ScreenWords.Find(text, [button]) is not null));
     }
 
+    /// <summary>
+    /// 高 33–47 的小图找字时会被压扁成 32，容易漏字，先放大 2 倍再认；认到的位置要除回去，不然点击会偏一倍。
+    /// 别的图一个像素都不能动：任务栏放大后会把图标认成字，点击安全读的是整屏
+    /// </summary>
+    [Theory]
+    [InlineData(560, 44, true)] // 对话里高亮的选项
+    [InlineData(959, 47, true)]
+    [InlineData(285, 33, true)]
+    [InlineData(285, 32, false)] // 交互提示，不会被压扁
+    [InlineData(560, 48, false)]
+    [InlineData(960, 47, false)]
+    [InlineData(480, 194, false)] // 任务栏
+    [InlineData(1920, 1080, false)]
+    public void Read_ShouldEnlargeOnlySmallPictures(int width, int height, bool isEnlarged)
+    {
+        using var image = new Mat(height, width, MatType.CV_8UC3, Scalar.Black);
+        var scale = isEnlarged ? 2 : 1;
+        var reads = 0;
+
+        var region = Assert.Single(ScreenTextOcr.Read(image, seen =>
+        {
+            reads++;
+            Assert.Equal(new OpenCvSharp.Size(width * scale, height * scale), seen.Size());
+            Assert.Equal(!isEnlarged, ReferenceEquals(image, seen));
+            return new OcrResult([new OcrResultRegion(new RotatedRect(new Point2f(100 * scale, 20 * scale), new Size2f(80 * scale, 24 * scale), 3), "确认", 0.9f)]);
+        }).Regions);
+
+        Assert.Equal(1, reads);
+        Assert.Equal((new Point2f(100, 20), new Size2f(80, 24), 3f), (region.Rect.Center, region.Rect.Size, region.Rect.Angle));
+        Assert.Equal(("确认", 0.9f), (region.Text, region.Score));
+    }
+
     /// <summary>一份模型占一两百 MB，几个线程同时第一次读画面时不能各加载一份、再把多的丢着不放</summary>
     [Fact]
     public void ReloadableOcr_ShouldLoadOnlyOnce()

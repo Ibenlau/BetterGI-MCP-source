@@ -40,6 +40,31 @@ public sealed class ActionPermissionTests : IDisposable
         await PressStopKey();
     }
 
+    /// <summary>AI 还没操控过，用户先关了开关又打开：首页已经有这个开关了，急停键也要跟着有效</summary>
+    [Fact]
+    public async Task StopKey_ShouldWorkOnceSwitchIsShown()
+    {
+        _permission.IsAllowed = false;
+        _permission.IsAllowed = true;
+
+        Assert.True(_permission.IsUsed);
+        await PressStopKey();
+    }
+
+    /// <summary>AI 在桌面分身里时，用户在主桌面别的程序里按 F12，不能悄悄关掉这边的开关：分身里的并没有停</summary>
+    [Fact]
+    public async Task StopKey_ShouldBeIgnored_WhileAiIsInChildDesktop()
+    {
+        var reads = 0;
+        var permission = new ActionPermission(() => ++reads > 0, isAiElsewhere: () => true) { IsAllowed = false };
+        permission.IsAllowed = true;
+
+        await Task.Delay(200);
+
+        Assert.Equal(0, reads);
+        Assert.True(permission is { IsAllowed: true, IsUsed: true, IsStopKeyActive: false });
+    }
+
     /// <summary>异常漏出看急停键的线程，整个 BetterGI 会退出</summary>
     [Theory]
     [InlineData(true)]

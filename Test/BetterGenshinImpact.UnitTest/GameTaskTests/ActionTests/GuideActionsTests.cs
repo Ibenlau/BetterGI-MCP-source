@@ -179,6 +179,41 @@ public class GuideActionsTests
         Assert.Equal((meters, height), GuideActions.ReadDistance(["前往至冬宫", line]));
     }
 
+    /// <summary>附近的任务排在下面、没有距离，不能和在追踪的那个的距离配在一起（2026-12-30 实机）</summary>
+    [Theory]
+    [InlineData("送人回家", "送人回家", "8046m", "动物密友", "给小狗喂食")]
+    [InlineData("前往花羽会", "特拉洛坎的失翼者", "前往花羽会", "▼低处 43m", "动物密友", "给小狗喂食")]
+    [InlineData("给小狗喂食", "动物密友", "给小狗喂食")]
+    [InlineData("送人回家", "8046m", "送人回家")]
+    [InlineData(null, "8046m")]
+    public void ReadTrackedQuest_ShouldMatchDistance(string? expected, params string[] lines)
+    {
+        Assert.Equal(expected, GuideActions.ReadTrackedQuest(lines));
+    }
+
+    /// <summary>走远后附近的任务从任务栏消失，在追踪的没变，不能当成任务变了</summary>
+    [Fact]
+    public async Task FollowGuide_ShouldIgnoreNearbyQuestGoingAway()
+    {
+        var walks = 0;
+        var game = new FakeActionGame
+        {
+            Trail = Blink(0, 300),
+            QuestLines = () => walks switch
+            {
+                0 => ["前往至冬宫", "30m", "动物密友", "给小狗喂食"],
+                1 => ["前往至冬宫", "20m"],
+                _ => ["前往至冬宫", "3m"]
+            },
+            ThumbnailSource = () => Enumerable.Repeat((byte)(walks * 90), 64 * 36).ToArray()
+        };
+        game.KeyPressed = key => walks += key == User32.VK.VK_W ? 1 : 0;
+
+        var outcome = await Run(game, new GameAction { Kind = GameActionKinds.FollowGuide, Seconds = 15 });
+
+        Assert.Equal(("arrived", "前往至冬宫", 2), (outcome.Details["result"], outcome.Details["quest"], outcome.Details["rounds"]));
+    }
+
     [Fact]
     public async Task FollowGuide_ShouldStopPressVTurnAndWalkUntilArrived()
     {

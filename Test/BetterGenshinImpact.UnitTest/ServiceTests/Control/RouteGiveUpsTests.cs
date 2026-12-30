@@ -32,6 +32,23 @@ public sealed class RouteGiveUpsTests : IDisposable
         Assert.False(reopened.Contains(Record("a.json", 30, 60))); // 之后重试走完的那次
     }
 
+    /// <summary>为什么没走完也要记得住；以前的版本没记原因，照样读得出</summary>
+    [Fact]
+    public void IsMapClosed_ShouldTellWhyTheLastPartStopped()
+    {
+        var giveUps = new RouteGiveUps(FilePath);
+        giveUps.Add("a.json", true);
+        giveUps.Add("b.json", true);
+        giveUps.Add("b.json");
+        File.WriteAllText(FilePath, File.ReadAllText(FilePath).Replace(",\"IsMapClosed\":false", ""));
+
+        var reopened = new RouteGiveUps(FilePath);
+        Assert.True(reopened.IsMapClosed(Record("a.json", -5, 5)));
+        Assert.False(reopened.IsMapClosed(Record("b.json", -5, 5)));
+        Assert.True(reopened.Contains(Record("b.json", -5, 5)));
+        Assert.False(reopened.IsMapClosed(Record("c.json", -5, 5)));
+    }
+
     /// <summary>文件写不进去时，这次运行里仍然要算数</summary>
     [Fact]
     public void Add_ShouldStillCountWhenFileCannotBeWritten()

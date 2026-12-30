@@ -1,3 +1,4 @@
+using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.Recording;
 
 namespace BetterGenshinImpact.UnitTest.ServiceTests.Control;
@@ -22,8 +23,75 @@ public sealed class RecordedFightersTests : IDisposable
         {
             used = (path, File.ReadAllText(path));
             return Task.CompletedTask;
-        }, _ => Task.FromResult<IReadOnlyList<string>?>(party), new FakeLogger(), CancellationToken.None);
+        }, () => party ?? throw new InvalidOperationException("识别队伍角色失败"), new FakeLogger(), CancellationToken.None);
         return used;
+    }
+
+    /// <summary>
+    /// 剧情试用角色：用户的策略里一个都没写到，官方报错、一下都不打。换成每人一套最简单的打法再打，用完删掉。
+    /// 还没收录的新角色都认成“未知角色”，策略里只认“未知”这个写法
+    /// </summary>
+    [Theory]
+    [InlineData("达达利亚,可莉", "达达利亚 e, attack(3), check\n可莉 e, attack(3), check")]
+    [InlineData("未知角色,可莉,未知角色", "未知 e, attack(3), check\n可莉 e, attack(3), check")]
+    public async Task Fight_ShouldUseSimpleStrategy_WhenNobodyIsInTheStrategy(string team, string expected)
+    {
+        var names = team.Split(',');
+        List<(string Path, string Text)> used = [];
+        await RecordedFighters.FightAsync(_strategy, path =>
+        {
+            used.Add((path, File.ReadAllText(path)));
+            // 官方真的会这样报：这句话变了，这里要跟着改
+            new CombatScriptBag(CombatScriptParser.Parse(path)).SelectCombatScript(names);
+            return Task.CompletedTask;
+        }, () => names, new FakeLogger(), CancellationToken.None);
+
+        Assert.Equal(2, used.Count);
+        Assert.Equal(_strategy, used[0].Path);
+        Assert.Equal(expected, used[1].Text);
+        Assert.False(File.Exists(used[1].Path));
+    }
+
+    /// <summary>json 策略里没有队里的人时，官方不报错，一下都不打就当打完了。有通用动作的、写坏了的照原样交给官方</summary>
+    [Theory]
+    [InlineData("""{"actions":[{"character":"钟离"},{"character":"仆人"}]}""", false)]
+    [InlineData("""{"actions":[{"character":"钟离"},{"character":"可莉"}]}""", true)]
+    [InlineData("""{"actions":[{"character":"钟离"},{"character":""}]}""", true)]
+    [InlineData("""{"actions":""", true)]
+    public async Task Fight_ShouldNotSkipJsonStrategyWithoutAnyoneInTeam(string json, bool isKept)
+    {
+        var strategy = Path.ChangeExtension(_strategy, ".json");
+        File.WriteAllText(strategy, json);
+        List<string> used = [];
+        try
+        {
+            await RecordedFighters.FightAsync(strategy, path =>
+            {
+                used.Add(isKept ? path : File.ReadAllText(path));
+                return Task.CompletedTask;
+            }, () => ["可莉"], new FakeLogger(), CancellationToken.None);
+        }
+        finally
+        {
+            File.Delete(strategy);
+        }
+
+        Assert.Equal(isKept ? strategy : "可莉 e, attack(3), check", Assert.Single(used));
+    }
+
+    /// <summary>别的错误照原样报，不重打</summary>
+    [Fact]
+    public async Task Fight_ShouldNotRetry_WhenItFailsForAnotherReason()
+    {
+        var fights = 0;
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => RecordedFighters.FightAsync(_strategy, _ =>
+        {
+            fights++;
+            throw new InvalidOperationException("识别队伍角色失败");
+        }, () => ["可莉"], new FakeLogger(), CancellationToken.None));
+
+        Assert.Equal("识别队伍角色失败", exception.Message);
+        Assert.Equal(1, fights);
     }
 
     [Fact]

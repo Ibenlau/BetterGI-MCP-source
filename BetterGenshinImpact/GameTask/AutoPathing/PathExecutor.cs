@@ -151,6 +151,11 @@ public partial class PathExecutor
         }
 
 
+        if (!await MapGate.CanStartAsync(task, Route, ct))
+        {
+            return;
+        }
+
         // 切换队伍
         if (!await SwitchPartyBefore(task))
         {
@@ -667,6 +672,7 @@ public partial class PathExecutor
 
     private async Task TpStatueOfTheSeven()
     {
+        await MapGate.EnsureOpensAsync(Route, ct); // 同下面的传送：秘境里去不了神像，AI 启动的就此停下
         // tp 到七天神像回血
         var tpTask = new TpTask(ct);
         await RunnerContext.Instance.StopAutoPickRunTask(async () => await tpTask.TpToStatueOfTheSeven(), 5);
@@ -730,6 +736,7 @@ public partial class PathExecutor
 
     private async Task HandleTeleportWaypoint(WaypointForTrack waypoint)
     {
+        await MapGate.EnsureOpensAsync(Route, ct); // AI 启动的先看开不开得了大地图，用户自己跑的立即返回
         var forceTp = waypoint.Action == ActionEnum.ForceTp.Code;
         TpTask tpTask = new TpTask(ct);
         await TryGetExpeditionRewardsDispatch(tpTask);

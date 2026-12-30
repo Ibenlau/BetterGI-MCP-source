@@ -54,6 +54,8 @@ public sealed class ControlService(
             ChildStopKey.Create(() => AiDesktop.Instance.IsChild, () => _ = Task.Run(relay.SendAsync), logger).Start(_lifetimeCancellationTokenSource.Token);
         }
 
+        AiStatusHud.Create(bootstrap.Context.IsRoot, logger).Start(_lifetimeCancellationTokenSource.Token);
+
         // 用户换了识字模型，看画面用的那份可能就多余了。放掉要等正在读的一次读完，不占着界面线程等
         BgiHost.Config.OtherConfig.OcrConfig.PropertyChanged += (_, _) => Task.Run(ScreenTextOcr.Unload);
 
@@ -68,7 +70,7 @@ public sealed class ControlService(
         {
             using var target = new BetterGiControlTarget(serviceProvider, logger);
             var isRoot = bootstrap.Context.IsRoot;
-            var handler = new ControlRequestHandler(target, logger, isAiElsewhere: () => isRoot && AiDesktop.Instance.IsChild);
+            var handler = new ControlRequestHandler(target, logger, isAiElsewhere: () => isRoot && AiDesktop.Instance.IsChild, status: AiStatus.Instance);
             // 分身里的 BetterGI 重启时，新的不等旧的退出，管道名要过一会儿才空出来
             var server = isRoot
                 ? new ControlPipeServer(InstancePipeNames.ControlForCurrentUser(), handler.HandleAsync, logger)

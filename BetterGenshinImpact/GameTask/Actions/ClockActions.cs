@@ -25,7 +25,7 @@ internal sealed class ClockActions(IActionGame game)
         // 只有看到时间走动又停下才算数
         outcome.Details["timeSet"] = false;
         // 还停在别的界面时，再按 Esc 打开的就不是派蒙菜单
-        if (!before.Scene.IsPlaying() && !await ReturnToWorldAsync(guard).ConfigureAwait(false))
+        if (!before.Scene.IsPlaying() && !await game.ReturnToPlayingAsync(guard).ConfigureAwait(false))
         {
             outcome.Fail("没能回到游戏主界面，时间没有改。请看画面后用 back 返回，再调一次。");
             return;
@@ -78,7 +78,7 @@ internal sealed class ClockActions(IActionGame game)
             outcome.Fail(exception.Message);
         }
 
-        if (!await ReturnToWorldAsync(guard).ConfigureAwait(false))
+        if (!await game.ReturnToPlayingAsync(guard).ConfigureAwait(false))
         {
             outcome.Fail("没能回到游戏主界面，请看画面后用 back 返回。");
         }
@@ -230,17 +230,5 @@ internal sealed class ClockActions(IActionGame game)
     {
         var angle = minutes * Math.PI / 720;
         return (1441 + radius * Math.Cos(angle), 501.6 + radius * Math.Sin(angle));
-    }
-
-    /// <summary>一级一级返回，直到回到大世界。已经在大世界时不能再按，否则又会打开菜单</summary>
-    private async Task<bool> ReturnToWorldAsync(ActionGuard guard)
-    {
-        for (var i = 0; i < 5 && game.ReadState().Scene != FrameScenes.World; i++)
-        {
-            await guard.PressAsync(User32.VK.VK_ESCAPE, ActionTools.TapDuration).ConfigureAwait(false);
-            await game.WaitUntilAsync(() => game.ReadState().Scene == FrameScenes.World, TimeSpan.FromMilliseconds(1200), guard).ConfigureAwait(false);
-        }
-
-        return game.ReadState().Scene == FrameScenes.World;
     }
 }

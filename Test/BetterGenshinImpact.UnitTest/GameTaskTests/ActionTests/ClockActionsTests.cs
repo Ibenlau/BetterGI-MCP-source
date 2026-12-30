@@ -87,6 +87,18 @@ public sealed class ClockActionsTests
         Assert.True(game.Game.CursorPath.Count <= 1, "不能去拨表盘，也不能点确认");
     }
 
+    /// <summary>秘境里打不开时钟页，关掉菜单就算回来了，不能接着按 Esc 把退出框开了又关</summary>
+    [Fact]
+    public async Task SetTime_ShouldCloseMenuOnlyOnceInDomain()
+    {
+        var game = new FakeClock(FrameScenes.Domain) { OpensClock = false };
+        var outcome = await Run(game.Game, new GameAction { Kind = "set_time", Hour = 7 });
+
+        Assert.Contains("没有打开时钟页", (string)outcome.Details["problem"]!);
+        Assert.Equal(FrameScenes.Domain, game.Scene);
+        Assert.Equal(2, game.Game.Pressed.Count(key => key == User32.VK.VK_ESCAPE));
+    }
+
     /// <summary>一直回不到大世界时，再按 Esc 打开的不会是派蒙菜单，不能接着点</summary>
     [Fact]
     public async Task SetTime_ShouldStopWhenWorldIsOutOfReach()
@@ -174,15 +186,16 @@ public sealed class ClockActionsTests
     {
         private long _confirmedAt;
 
-        public FakeClock()
+        public FakeClock(string home = FrameScenes.World)
         {
+            Scene = home;
             Game = new FakeActionGame { State = () => FakeActionGame.Scene(Scene) };
             Game.KeyPressed = key =>
             {
                 if (key == User32.VK.VK_ESCAPE)
                 {
-                    Scene = Scene == FrameScenes.World ? OpensMenu ? FrameScenes.Menu : FrameScenes.World
-                        : Scene == FrameScenes.Menu ? FrameScenes.World : FrameScenes.Menu;
+                    Scene = Scene == home ? OpensMenu ? FrameScenes.Menu : home
+                        : Scene == FrameScenes.Menu ? home : FrameScenes.Menu;
                 }
                 else if (Scene == FrameScenes.Menu && OpensClock)
                 {
@@ -227,7 +240,7 @@ public sealed class ClockActionsTests
         /// <summary>拨完后表盘停在哪里</summary>
         public string Dial { get; init; } = "07:00";
 
-        public string Scene { get; private set; } = FrameScenes.World;
+        public string Scene { get; private set; }
 
         public bool OpensMenu { get; init; } = true;
 

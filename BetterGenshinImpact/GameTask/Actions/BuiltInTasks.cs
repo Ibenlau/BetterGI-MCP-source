@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Factory;
+using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.AutoTrackPath;
@@ -68,7 +69,10 @@ internal static class BuiltInTasks
     }
 
     /// <summary>传送到符合说法的传送点中最近的一个</summary>
-    internal static async Task<TeleportResult> TeleportAsync(string to, CancellationToken cancellationToken)
+    /// <param name="to">去哪里</param>
+    /// <param name="chosen">选定传送点、还没动身时调用</param>
+    /// <param name="cancellationToken">取消令牌</param>
+    internal static async Task TeleportAsync(string to, Action<TeleportResult> chosen, CancellationToken cancellationToken)
     {
         const string mapName = nameof(MapTypes.Teyvat);
         var points = TeleportTargets.Find(MapLazyAssets.Get().ScenesDic[mapName].Points, to);
@@ -77,14 +81,14 @@ internal static class BuiltInTasks
             throw new GameActionRejectedException("not_found", $"没有叫“{to}”的传送点，没有传送。可以换个说法，例如地区名或秘境名，或自己打开地图找。");
         }
 
-        GiTpPosition? target = null;
         await RunAsync(async () =>
         {
             var task = new TpTask(cancellationToken);
             // 地图打开时正中就是角色的位置
             await task.CheckInBigMapUi();
             var center = await ReadMapCenterAsync(task, mapName, cancellationToken);
-            target = TeleportTargets.GetNearest(points, center.X, center.Y);
+            var target = TeleportTargets.GetNearest(points, center.X, center.Y);
+            chosen(new TeleportResult(TeleportTargets.Describe(target), TeleportTargets.DescribeOthers(points, target)));
             await task.Tp(target.X, target.Y, mapName);
             if (to == TeleportTargets.Statue)
             {
@@ -92,7 +96,6 @@ internal static class BuiltInTasks
                 await Task.Delay(TimeSpan.FromSeconds(seconds), cancellationToken);
             }
         }, cancellationToken).ConfigureAwait(false);
-        return new TeleportResult(TeleportTargets.Describe(target!), TeleportTargets.DescribeOthers(points, target!));
     }
 
     /// <summary>跑一条路线，和在“地图追踪”里运行一样，按用户的设置换队伍、回血和拾取。没走完时抛出异常</summary>
@@ -108,7 +111,15 @@ internal static class BuiltInTasks
                 TaskTriggerDispatcher.InstanceNullable()?.AddTrigger("AutoPick");
             }
 
-            await executor.Pathing(path);
+            try
+            {
+                await executor.Pathing(path);
+            }
+            catch (RetryException) when (executor.Route.IsMapClosed)
+            {
+                // 走之前先复活了全队，要去神像回血时发现开不了大地图。原因由下一行说
+            }
+
             executor.Route.EnsureFinished(executor.SuccessEnd);
         }, cancellationToken);
     }

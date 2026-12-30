@@ -77,6 +77,9 @@ internal interface IActionGame
     /// <summary>左上角有没有圆形返回按钮。从大世界按 Esc 打开的界面里，只有派蒙菜单有它</summary>
     bool HasReturnButton();
 
+    /// <summary>画面上有没有退出秘境的红色门。官方“返回主界面”在秘境里按 Esc 弹出它，马上就点</summary>
+    bool HasExitDoor();
+
     /// <summary>取一份很小的灰度缩略图，用来比较画面有没有变化</summary>
     byte[] ReadThumbnail();
 
@@ -114,7 +117,10 @@ internal interface IActionGame
     Task FightAsync(TimeSpan duration, CancellationToken cancellationToken);
 
     /// <summary>传送到符合说法的传送点中最近的一个</summary>
-    Task<TeleportResult> TeleportAsync(string to, CancellationToken cancellationToken);
+    /// <param name="to">去哪里，见 <see cref="TeleportTargets.Find"/></param>
+    /// <param name="chosen">选定传送点、还没动身时调用：落地就进剧情的，等不到它做完</param>
+    /// <param name="cancellationToken">取消令牌</param>
+    Task TeleportAsync(string to, Action<TeleportResult> chosen, CancellationToken cancellationToken);
 
     /// <summary>跑一条路线，没走完时抛出异常</summary>
     /// <param name="file">路线文件的完整路径</param>

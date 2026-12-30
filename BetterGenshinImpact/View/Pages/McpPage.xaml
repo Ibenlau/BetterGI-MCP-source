@@ -42,7 +42,12 @@
                                   TextWrapping="Wrap" />
                     <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 操控期间鼠标由游戏占用，按 Alt+Tab 可切出并中止当前动作；按 F12 急停，急停后需要在这里重新打开}"
-                                  TextWrapping="Wrap" />
+                                  TextWrapping="Wrap"
+                                  Visibility="{Binding Desktop.IsElsewhere, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T AI 在桌面分身里操作，不占用你的鼠标；要停下它，在主桌面按 Ctrl+Alt+F12，或关掉这个开关；停下后，到分身里的 BetterGI 首页重新打开}"
+                                  TextWrapping="Wrap"
+                                  Visibility="{Binding Desktop.IsElsewhere, Converter={StaticResource BooleanToVisibilityConverter}}" />
                 </StackPanel>
             </ui:CardControl.Header>
             <ui:ToggleSwitch Margin="0,0,36,0"
@@ -83,7 +88,7 @@
                     </RadioButton>
                     <ui:TextBlock Margin="0,8,0,0"
                                   Foreground="{ui:ThemeResource SystemFillColorCautionBrush}"
-                                  Text="{i18n:T 权限、有人值守要到分身里的“MCP”页改，这一页改了分身不知道。要停下分身里的 AI：在主桌面按 Ctrl+Alt+F12，或关掉上面的“允许 MCP 操控角色”。只按 F12 的话，要先点一下分身的画面。停下后，到分身里的 BetterGI 首页重新打开}"
+                                  Text="{i18n:T 权限、有人值守、AI 状态显示要到分身里的“MCP”页改，这一页改了分身不知道；先点一下分身的画面，再按 F12 也能停下 AI}"
                                   TextWrapping="Wrap"
                                   Visibility="{Binding IsOnChildDesktop, Converter={StaticResource BooleanToVisibilityConverter}}" />
                     <ui:TextBlock Margin="0,8,0,0"
@@ -115,7 +120,7 @@
 
         <ui:TextBlock Margin="0,0,0,12"
                       Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                      Text="{i18n:T 这是桌面分身里的 BetterGI。权限、有人值守在这里改，AI 在哪里操作要到主桌面的“MCP”页选}"
+                      Text="{i18n:T 这是桌面分身里的 BetterGI；权限、有人值守、AI 状态显示在这里改，AI 在哪里操作要到主桌面的“MCP”页选}"
                       TextWrapping="Wrap"
                       Visibility="{Binding IsRootInstance, Mode=OneTime, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
 
@@ -137,6 +142,38 @@
             </ui:CardControl.Header>
             <ui:ToggleSwitch Margin="0,0,36,0"
                              IsChecked="{Binding Attendance.IsAttended, Mode=TwoWay}" />
+        </ui:CardControl>
+
+        <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon SlideText24}">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body"
+                                  Text="{i18n:T 在游戏画面上显示 AI 状态}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T AI 操作时，画面左侧会写着它在做什么、截了几张图、怎么停下；不挡鼠标，AI 也看不到，在游戏里按 N 隐藏或展开}"
+                                  TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch Margin="0,0,36,0"
+                             IsChecked="{Binding StatusSettings.IsShown, Mode=TwoWay}" />
+        </ui:CardControl>
+
+        <ui:CardControl Margin="0,0,0,12"
+                        Icon="{ui:SymbolIcon ScanObject24}"
+                        Visibility="{Binding StatusSettings.IsShown, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <ui:CardControl.Header>
+                <StackPanel>
+                    <ui:TextBlock FontTypography="Body"
+                                  Text="{i18n:T 框出 AI 看到的和点的地方（调试用）}"
+                                  TextWrapping="Wrap" />
+                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T 最近点的地方是红框，交互提示是青框，地上的星光是绿框，3 秒后消失}"
+                                  TextWrapping="Wrap" />
+                </StackPanel>
+            </ui:CardControl.Header>
+            <ui:ToggleSwitch Margin="0,0,36,0"
+                             IsChecked="{Binding StatusSettings.ShowsTargets, Mode=TwoWay}" />
         </ui:CardControl>
 
         <ui:CardControl Margin="0,0,0,12" Icon="{ui:SymbolIcon ShieldTask24}">

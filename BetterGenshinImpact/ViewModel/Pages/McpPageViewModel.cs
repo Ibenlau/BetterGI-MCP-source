@@ -35,6 +35,8 @@ public partial class McpPageViewModel : ViewModel
 
     public AiAttendance Attendance => AiAttendance.Instance;
 
+    public AiStatusSettings StatusSettings => AiStatusSettings.Instance;
+
     /// <summary>录到一半不能关开关</summary>
     public bool CanSwitchRecording => !Recording.IsRecording;
 
@@ -43,11 +45,11 @@ public partial class McpPageViewModel : ViewModel
     public string RecordButtonText => I18nService.Instance.Translate(Recording.IsRecording ? "结束并保存" : "开始自动录制");
 
     public string StatusTitle => I18nService.Instance.Translate(
-        !_activity.IsReady ? "AI 现在连不上" : IsAiElsewhere ? "AI 在桌面分身里操作" : _activity.LastUsedAt is null ? "已准备好，等 AI 连接" : "AI 已连上");
+        !_activity.IsReady ? "AI 现在连不上" : Desktop.IsElsewhere ? "AI 在桌面分身里操作" : _activity.LastUsedAt is null ? "已准备好，等 AI 连接" : "AI 已连上");
 
     public string StatusText => !_activity.IsReady
         ? I18nService.Instance.Translate("多半是还开着另一个 BetterGI。把它们都退出，再只打开这一个")
-        : IsAiElsewhere
+        : Desktop.IsElsewhere
         ? I18nService.Instance.Translate("AI 有没有连上，到分身里的 BetterGI 看这一页")
         : _activity.LastUsedAt is { } time
             ? string.Format(I18nService.Instance.Translate("最近一次操作：{0}"), time.ToString("HH:mm"))

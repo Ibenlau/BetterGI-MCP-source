@@ -239,6 +239,9 @@ internal sealed class GameFrameObserver : IDisposable
     /// <summary>截一帧，看左上角有没有圆形返回按钮</summary>
     internal bool HasReturnButton(GameRuntime runtime) => ReadRegion(runtime, FrameStateReader.HasReturnButton);
 
+    /// <summary>画面上有没有退出秘境的红色门</summary>
+    internal bool HasExitDoor(GameRuntime runtime) => ReadRegion(runtime, FrameStateReader.HasExitDoor);
+
     /// <summary>截一帧，缩成很小的灰度图，用来比较画面有没有变化</summary>
     internal byte[] ReadThumbnail(GameRuntime runtime, int width = 64, int height = 36)
     {

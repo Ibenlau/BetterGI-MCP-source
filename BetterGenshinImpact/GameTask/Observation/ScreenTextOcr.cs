@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using BetterGenshinImpact.Core.Recognition.OCR;
 using BetterGenshinImpact.Core.Recognition.OCR.Paddle;
 using BetterGenshinImpact.Core.Recognition.ONNX;
@@ -26,7 +27,30 @@ internal static class ScreenTextOcr
             ? OcrFactory.Paddle
             : Own.Get();
 
-    internal static OcrResult Read(Mat image) => Retry(() => Service.OcrResult(image));
+    internal static OcrResult Read(Mat image) => Read(image, x => Retry(() => Service.OcrResult(x)));
+
+    /// <summary>
+    /// 找字之前，图的高会凑成 32 的整数倍。高 33–47 的（对话选项是 44）会被压扁成 32，偶尔漏字，先放大 2 倍再认，认到的位置再除回去。
+    /// 别的都照原样：高 32 的交互提示不会被压扁，放大没有好处；高 48 以上的也没有，还会把任务栏的图标认成字；
+    /// 宽 960 以上的放大了也会被缩回去
+    /// </summary>
+    /// <param name="image">要认的图</param>
+    /// <param name="recognize">认一张图。只有测试会换</param>
+    internal static OcrResult Read(Mat image, Func<Mat, OcrResult> recognize)
+    {
+        if (image.Height is <= 32 or >= 48 || image.Width >= 960)
+        {
+            return recognize(image);
+        }
+
+        using var enlarged = new Mat();
+        Cv2.Resize(image, enlarged, default, 2, 2, InterpolationFlags.Cubic);
+        return new OcrResult(recognize(enlarged).Regions.Select(x => x with
+        {
+            Rect = new RotatedRect(
+                new Point2f(x.Rect.Center.X / 2, x.Rect.Center.Y / 2), new Size2f(x.Rect.Size.Width / 2, x.Rect.Size.Height / 2), x.Rect.Angle)
+        }).ToArray());
+    }
 
     /// <summary>
     /// 用户在设置里换识字模型或游戏语言时，官方会当场放掉旧的那份，手里正拿着它的就会报“已释放”。

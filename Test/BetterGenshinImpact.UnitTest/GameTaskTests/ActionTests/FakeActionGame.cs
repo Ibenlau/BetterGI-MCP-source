@@ -94,8 +94,11 @@ internal sealed class FakeActionGame : IActionGame
     /// <summary>观察时按住的键</summary>
     public List<List<User32.VK>> HeldWhenObserved { get; } = [];
 
-    public static FrameState World(string? prompt = null, int? active = 1) =>
-        new() { Scene = GameTask.Observation.FrameScenes.World, InteractPrompt = prompt, ActiveCharacter = active };
+    public static FrameState World(string? prompt = null, int? active = 1) => Playing(GameTask.Observation.FrameScenes.World, prompt, active);
+
+    /// <summary>在操控角色：大世界或秘境里</summary>
+    public static FrameState Playing(string scene, string? prompt = null, int? active = 1) =>
+        new() { Scene = scene, InteractPrompt = prompt, ActiveCharacter = active };
 
     public static FrameState Scene(string scene) => new() { Scene = scene };
 
@@ -285,6 +288,10 @@ internal sealed class FakeActionGame : IActionGame
 
     public bool HasReturnButton() => ReturnButton();
 
+    public Func<bool> ExitDoor { get; set; } = () => false;
+
+    public bool HasExitDoor() => ExitDoor();
+
     public byte[] ReadThumbnail() => ThumbnailSource?.Invoke() ?? Thumbnail;
 
     public byte[] ReadDetailThumbnail() => DetailSource();
@@ -313,10 +320,10 @@ internal sealed class FakeActionGame : IActionGame
 
     public Task FightAsync(TimeSpan duration, CancellationToken cancellationToken) => BuiltInTask(cancellationToken);
 
-    public async Task<TeleportResult> TeleportAsync(string to, CancellationToken cancellationToken)
+    public Task TeleportAsync(string to, Action<TeleportResult> chosen, CancellationToken cancellationToken)
     {
-        await BuiltInTask(cancellationToken);
-        return new TeleportResult(to + "旁边的锚点", ["甲", "乙", "丙", "丁", "戊", "己"]);
+        chosen(new TeleportResult(to + "旁边的锚点", ["甲", "乙", "丙", "丁", "戊", "己"]));
+        return BuiltInTask(cancellationToken);
     }
 
     /// <summary>跑过的路线</summary>

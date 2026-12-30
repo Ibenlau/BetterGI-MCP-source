@@ -19,11 +19,13 @@ public sealed class PartyRecordTests
     /// <summary>构造函数要加载识别模型，这里只需要一个占位的对象</summary>
     private void Remember() => Scenes.SetValue(_context, RuntimeHelpers.GetUninitializedObject(typeof(CombatScenes)));
 
-    private bool IsRemembered => Scenes.GetValue(_context) is not null;
+    private bool IsRemembered => PartyRecord.IsKnown(_context);
 
     [Fact]
     public void Forget_ShouldClearNameAndCharacters()
     {
+        Assert.True(IsRemembered);
+
         PartyRecord.Forget(_context);
 
         Assert.Null(_context.PartyName);

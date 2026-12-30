@@ -61,6 +61,19 @@ internal static class ActionTools
         }
     }
 
+    /// <summary>同上：没截到就当没有，下一轮再看</summary>
+    internal static bool TryHasExitDoor(this IActionGame game)
+    {
+        try
+        {
+            return game.HasExitDoor();
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     /// <summary>每隔一小会儿看一次画面，直到符合条件</summary>
     /// <returns>是否等到</returns>
     internal static async Task<bool> WaitUntilAsync(this IActionGame _, Func<bool> condition, TimeSpan timeout, ActionGuard guard)
@@ -76,6 +89,21 @@ internal static class ActionTools
         } while (stopwatch.Elapsed < timeout);
 
         return false;
+    }
+
+    /// <summary>
+    /// 只用 Esc 一级一级返回，直到能操控角色，不点任何按钮。已经能操控时不能再按：大世界里会打开菜单，秘境里会弹出退出框
+    /// </summary>
+    /// <returns>是否回到了能操控的画面</returns>
+    internal static async Task<bool> ReturnToPlayingAsync(this IActionGame game, ActionGuard guard)
+    {
+        for (var i = 0; i < 5 && !game.ReadState().Scene.IsPlaying(); i++)
+        {
+            await guard.PressAsync(User32.VK.VK_ESCAPE, TapDuration).ConfigureAwait(false);
+            await game.WaitUntilAsync(() => game.ReadState().Scene.IsPlaying(), TimeSpan.FromMilliseconds(1200), guard).ConfigureAwait(false);
+        }
+
+        return game.ReadState().Scene.IsPlaying();
     }
 
     /// <summary>两张缩略图是否明显不同</summary>

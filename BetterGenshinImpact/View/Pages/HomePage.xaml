@@ -113,7 +113,13 @@
                     <ui:TextBlock Grid.Row="1"
                                   Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
                                   Text="{i18n:T 操控期间鼠标由游戏占用，按 Alt+Tab 可切出并中止当前动作；按 F12 急停，急停后需要在这里重新打开}"
-                                  TextWrapping="Wrap" />
+                                  TextWrapping="Wrap"
+                                  Visibility="{Binding AiDesktop.IsElsewhere, Converter={StaticResource BooleanToVisibilityRevertConverter}}" />
+                    <ui:TextBlock Grid.Row="1"
+                                  Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
+                                  Text="{i18n:T AI 在桌面分身里操作，不占用你的鼠标；要停下它，在主桌面按 Ctrl+Alt+F12，或关掉这个开关；停下后，到分身里的 BetterGI 首页重新打开}"
+                                  TextWrapping="Wrap"
+                                  Visibility="{Binding AiDesktop.IsElsewhere, Converter={StaticResource BooleanToVisibilityConverter}}" />
                 </Grid>
             </ui:CardControl.Header>
             <ui:ToggleSwitch Margin="0,0,24,0"

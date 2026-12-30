@@ -60,6 +60,7 @@ internal sealed class ScriptStopNotice(ILogger logger, Func<string, string> tran
         { Code: "needs_user" } => I18nText.Key("这里可能消耗资源或影响账号，没有点。"),
         { Code: "covered" } => I18nText.Key("游戏窗口被别的窗口挡住了，或有一部分在屏幕外。"),
         { Code: TaskActions.RouteLost } => I18nText.Key("路线没有走完：认不出角色在哪，或者离路线太远，所以放弃了。"),
+        { Code: TaskActions.MapClosed } => I18nText.Key("这里打不开大地图，多半在秘境、剧情挑战或对话里，所以没有传送，也没有替你退出。"),
         { Reason: ActionStopReasons.FocusLost } => I18nText.Key("游戏窗口被切到了后面。"),
         { Reason: ActionStopReasons.GameUnavailable } => I18nText.Key("和游戏的连接断了，或者游戏窗口的大小变了。"),
         { Reason: ActionStopReasons.Timeout } => I18nText.Key("已经跑到最长时间，还没有做完。"),

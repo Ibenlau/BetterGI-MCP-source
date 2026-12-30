@@ -122,14 +122,16 @@ public sealed class AiScriptTests
         Assert.Equal(goesOn, game.Pressed.Count == 1);
     }
 
-    /// <summary>停在交互范围外时挪一小步找到提示；别的提示不算</summary>
-    [Fact]
-    public async Task WaitFor_ShouldSearchNearbyForPrompt()
+    /// <summary>停在交互范围外时挪一小步找到提示，秘境里也一样；别的提示不算</summary>
+    [Theory]
+    [InlineData(FrameScenes.World)]
+    [InlineData(FrameScenes.Domain)]
+    public async Task WaitFor_ShouldSearchNearbyForPrompt(string scene)
     {
         var game = new FakeActionGame();
         var position = 0;
         game.KeyPressed = key => position += key == User32.VK.VK_S ? 1 : 0;
-        game.State = () => FakeActionGame.World(position > 0 ? "玛乔丽" : "米哈伊尔");
+        game.State = () => FakeActionGame.Playing(scene, position > 0 ? "玛乔丽" : "米哈伊尔");
 
         var progress = await RunScript(game,
             new GameAction { Kind = "wait_for", Until = new AiScriptCondition { Prompt = "玛乔丽" }, Seconds = 0.1, Nearby = true });

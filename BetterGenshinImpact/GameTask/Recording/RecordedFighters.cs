@@ -8,19 +8,25 @@ using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.AutoFight.Config;
+using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.Common;
 using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
 
 namespace BetterGenshinImpact.GameTask.Recording;
 
 /// <summary>
 /// 回放录制的路线时，打怪只让录制时出手的角色上。打法取自用户自己的战斗策略里这几个角色的行，
-/// 循环和判断打没打完仍由自动战斗负责。没有在回放录制的脚本时什么都不改
+/// 循环和判断打没打完仍由自动战斗负责。没有在回放录制的脚本时，只管一件事：
+/// 用户的策略里一个队里的角色都没写到，AI 的 fight 就用最简单的打法，不然官方一下都不打
 /// </summary>
 internal static class RecordedFighters
 {
     private static readonly AsyncLocal<Replay?> Replays = new();
+
+    /// <summary>官方在策略里一个队里的角色都找不到时，报的就是这一句（CombatScriptBag）</summary>
+    internal const string NoMatch = "未匹配到任何战斗脚本";
 
     /// <summary>当前流程里的战斗只用这些角色，为空时不限</summary>
     internal static IReadOnlyList<string>? Current => Replays.Value?.Fighters;
@@ -38,14 +44,79 @@ internal static class RecordedFighters
     /// <param name="fight">按给它的策略打</param>
     /// <param name="cancellationToken">取消令牌</param>
     internal static Task FightAsync(string path, Func<string, Task> fight, CancellationToken cancellationToken) =>
-        FightAsync(path, fight, ReadPartyAsync, TaskControl.Logger, cancellationToken);
+        FightAsync(path, fight, ReadTeam, TaskControl.Logger, cancellationToken);
 
-    /// <summary>同上，认队伍和日志由调用方给，不启动主程序就能测试</summary>
-    internal static async Task FightAsync(string path, Func<string, Task> fight, Func<CancellationToken, Task<IReadOnlyList<string>?>> readParty,
-        ILogger logger, CancellationToken cancellationToken) =>
-        await fight(await ChooseStrategyAsync(path, readParty, logger, cancellationToken));
+    /// <summary>同上，认队伍（认不出时抛异常）和日志由调用方给，不启动主程序就能测试</summary>
+    internal static async Task FightAsync(string path, Func<string, Task> fight, Func<IReadOnlyList<string>> readTeam,
+        ILogger logger, CancellationToken cancellationToken)
+    {
+        var strategy = await ChooseStrategyAsync(path, _ => Task.FromResult(TryRead(readTeam)), logger, cancellationToken);
+        try
+        {
+            if (!IsForOthers(strategy, readTeam))
+            {
+                await fight(strategy);
+                return;
+            }
+        }
+        catch (Exception exception) when (exception.Message == NoMatch && !cancellationToken.IsCancellationRequested)
+        {
+            // 还没出过手，往下换一种打法
+        }
 
-    /// <summary>队里有谁，认不出时为 null</summary>
+        // 剧情里的试用角色常这样。给队里每个人配上最简单的打法。没认出来的统一叫“未知角色”，在策略里要写成“未知”
+        var team = readTeam().Select(x => x == "未知角色" ? "未知" : x).Distinct().ToList();
+        logger.LogWarning("战斗策略里没有写到现在的队伍，用最简单的打法：{Names}", string.Join("、", team));
+        using var simple = new Replay(null);
+        var file = simple.GetStrategyFile("最简单的打法");
+        await File.WriteAllTextAsync(file, BuildStrategy([], team), new UTF8Encoding(false), cancellationToken);
+        await fight(file);
+    }
+
+    /// <summary>json 策略里一个队里的角色都没写到时，官方不报错，一下都不打就当打完了，所以自己先看</summary>
+    private static bool IsForOthers(string path, Func<IReadOnlyList<string>> readTeam)
+    {
+        if (!path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        try
+        {
+            var names = JsonConvert.DeserializeObject<JsonCombatStrategy>(File.ReadAllText(path))?.Actions?.Select(x => x.Character).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return names is { Count: > 0 } && !names.Any(string.IsNullOrEmpty) && !readTeam().Any(names.Contains);
+        }
+        catch (JsonException)
+        {
+            // 写坏了的交给官方，它会说清哪里不对
+            return false;
+        }
+    }
+
+    private static IReadOnlyList<string>? TryRead(Func<IReadOnlyList<string>> readTeam)
+    {
+        try
+        {
+            return readTeam();
+        }
+        catch (Exception)
+        {
+            // 认不出就按原来的策略打，战斗自己还会再认
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 队里有谁，和战斗自己认队伍的方法一样，认不出会抛异常。
+    /// 不用 <see cref="ReadPartyAsync"/>：它会先“返回主界面”，在秘境里会一直按 Esc，看到退出门就点
+    /// </summary>
+    private static IReadOnlyList<string> ReadTeam()
+    {
+        using var scenes = CombatScenes.GetCombatScenesWithRetry();
+        return scenes.GetAvatars().Select(x => x.Name).ToList();
+    }
+
+    /// <summary>队里有谁，认不出时为 null。只给路线里的战斗用：路线走到这里，队伍早就认过了</summary>
     private static async Task<IReadOnlyList<string>?> ReadPartyAsync(CancellationToken cancellationToken) =>
         (await RunnerContext.Instance.GetCombatScenes(cancellationToken))?.GetAvatars().Select(x => x.Name).ToList();
 
@@ -124,7 +195,8 @@ internal static class RecordedFighters
         internal IReadOnlyList<string>? Fighters { get; private set; } = fighters;
 
         /// <summary>文件名会显示在日志里</summary>
-        internal string GetStrategyFile() => Path.Combine(_folder ??= Directory.CreateTempSubdirectory("BetterGI-fight-").FullName, "录制时的打法.txt");
+        internal string GetStrategyFile(string name = "录制时的打法") =>
+            Path.Combine(_folder ??= Directory.CreateTempSubdirectory("BetterGI-fight-").FullName, name + ".txt");
 
         public void Dispose()
         {

@@ -314,10 +314,10 @@ internal sealed class AiScriptPlayer
         // 在原地找，后台还按着方向键会走远
         _guard.ReleaseBackground();
         // 按过交互键没反应、提示还在，多半是旁边有怪，战斗中进不了对话：先打完再按一次
-        if (until is { Scene: FrameScenes.Dialog, Prompt: null } && _game.ReadState() is { Scene: FrameScenes.World, InteractPrompt: not null })
+        if (until is { Scene: FrameScenes.Dialog, Prompt: null } && HasPrompt(_game.ReadState()))
         {
             await PerformAsync(new GameAction { Kind = GameActionKinds.Fight, Seconds = 30 }, string.Empty, new GameActionOutcome()).ConfigureAwait(false);
-            if (_game.ReadState() is { Scene: FrameScenes.World, InteractPrompt: not null } cleared)
+            if (_game.ReadState() is var cleared && HasPrompt(cleared))
             {
                 await _perform(new GameAction { Kind = GameActionKinds.Interact }, cleared, _guard, new GameActionOutcome()).ConfigureAwait(false);
                 if (await _game.WaitUntilAsync(() => IsMet(until), NearbyPatience, _guard).ConfigureAwait(false))
@@ -330,7 +330,7 @@ internal sealed class AiScriptPlayer
         foreach (var (direction, seconds) in until.Prompt is null ? ForwardMoves : SearchMoves)
         {
             var state = _game.ReadState();
-            if (state.Scene != FrameScenes.World)
+            if (!state.Scene.IsPlaying())
             {
                 return false;
             }
@@ -342,13 +342,15 @@ internal sealed class AiScriptPlayer
                 return true;
             }
 
-            if (until.Prompt is null && _game.ReadState() is { Scene: FrameScenes.World, InteractPrompt: not null } near)
+            if (until.Prompt is null && _game.ReadState() is var near && HasPrompt(near))
             {
                 await _perform(new GameAction { Kind = GameActionKinds.Interact }, near, _guard, new GameActionOutcome()).ConfigureAwait(false);
             }
         }
 
         return false;
+
+        static bool HasPrompt(FrameState state) => state.Scene.IsPlaying() && state.InteractPrompt is not null;
     }
 
     /// <summary>找到识别图再点它的正中。点击本身和给坐标时完全一样，照样检查</summary>

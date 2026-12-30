@@ -24,6 +24,7 @@ public sealed class ActionPermission : ObservableObject
 
     private readonly Func<bool> _isStopKeyDown;
     private readonly Func<ILogger> _getLogger;
+    private readonly Func<bool> _isAiElsewhere;
     private readonly object _lock = new();
 
     /// <summary>
@@ -35,16 +36,19 @@ public sealed class ActionPermission : ObservableObject
     private bool _isUsed;
     private int _isWatching;
 
-    public ActionPermission() : this(() => Simulation.IsKeyDown(StopKey))
+    public ActionPermission() : this(() => Simulation.IsKeyDown(StopKey),
+        isAiElsewhere: () => AiDesktop.Instance.IsElsewhere)
     {
     }
 
     /// <param name="isStopKeyDown">急停键现在有没有按下</param>
     /// <param name="getLogger">取日志，看急停键出错时才用</param>
-    internal ActionPermission(Func<bool> isStopKeyDown, Func<ILogger>? getLogger = null)
+    /// <param name="isAiElsewhere">这一份在主桌面，AI 在桌面分身里操作</param>
+    internal ActionPermission(Func<bool> isStopKeyDown, Func<ILogger>? getLogger = null, Func<bool>? isAiElsewhere = null)
     {
         _isStopKeyDown = isStopKeyDown;
         _getLogger = getLogger ?? (() => TaskControl.Logger);
+        _isAiElsewhere = isAiElsewhere ?? (() => false);
     }
 
     /// <summary>全程序共用：热键、首页和控制口看到的是同一个开关</summary>
@@ -90,6 +94,9 @@ public sealed class ActionPermission : ObservableObject
             OnPropertyChanged();
         }
     }
+
+    /// <summary>有没有在看急停键：没有时按 F12 停不下来</summary>
+    internal bool IsStopKeyActive => Volatile.Read(ref _isWatching) == 1;
 
     /// <summary>
     /// 用户按了停止快捷键：立即停止动作，并且不再允许操控
@@ -151,6 +158,12 @@ public sealed class ActionPermission : ObservableObject
         {
             // 在“MCP”页关掉后，首页也要显示这个开关：给 AI 的提示都是叫用户去首页打开
             IsUsed = true;
+            if (!_isAiElsewhere())
+            {
+                // 急停键从这时起也有效，不等 AI 真的操控：再打开后，画面和页面上都写着按 F12 停下。
+                // AI 在桌面分身里时不看：用户在主桌面别的程序里按 F12，会悄悄关掉这边的开关，分身里的却没停
+                MarkUsed();
+            }
         }
 
         OnPropertyChanged(nameof(IsAllowed));

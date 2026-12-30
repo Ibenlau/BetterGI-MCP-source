@@ -30,6 +30,10 @@ public class SceneAdviceTests
     [InlineData("set_time", FrameScenes.Unknown, 1)]
     [InlineData("teleport", FrameScenes.Menu, 0)]
     [InlineData("teleport", FrameScenes.Dialog, 1)]
+    // 战斗开打前会自己关掉菜单和复苏提示
+    [InlineData("fight", FrameScenes.Menu, 0)]
+    [InlineData("fight", FrameScenes.Defeated, 0)]
+    [InlineData("fight", FrameScenes.Map, 1)]
     // 加载时只提醒一次，等待不用提醒
     [InlineData("click_ui", FrameScenes.Loading, 1)]
     [InlineData("wait", FrameScenes.Loading, 0)]

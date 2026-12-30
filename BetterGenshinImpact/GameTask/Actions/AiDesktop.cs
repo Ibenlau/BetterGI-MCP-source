@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.GameTask.Common;
+using BetterGenshinImpact.Service.Instance;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
@@ -34,6 +35,9 @@ public sealed class AiDesktop : ObservableObject
     /// <summary>用户选了桌面分身</summary>
     public bool IsChild => _isChild;
 
+    /// <summary>AI 在桌面分身里操作，而这一份在主桌面：这边的 F12 停不了它</summary>
+    public bool IsElsewhere => IsChild && InstanceBootstrap.Current.Context.IsRoot;
+
     /// <returns>有没有存下来。没存下来就不改</returns>
     internal bool Choose(bool isChild)
     {
@@ -49,6 +53,7 @@ public sealed class AiDesktop : ObservableObject
 
         _isChild = isChild;
         OnPropertyChanged(nameof(IsChild));
+        OnPropertyChanged(nameof(IsElsewhere));
         return true;
     }
 

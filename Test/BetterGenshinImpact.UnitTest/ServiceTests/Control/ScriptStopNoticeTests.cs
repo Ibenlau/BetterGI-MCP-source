@@ -70,12 +70,15 @@ public class ScriptStopNoticeTests
         Assert.Contains("要你来处理", Assert.Single(Report(Stopped(stop))).NextStep);
     }
 
-    [Fact]
-    public void Report_ShouldSayWhy_WhenRouteIsGivenUp()
+    [Theory]
+    [InlineData(GameActionKinds.Path, TaskActions.RouteLost, "认不出角色在哪")]
+    [InlineData(GameActionKinds.Path, TaskActions.MapClosed, "打不开大地图")]
+    [InlineData(GameActionKinds.Teleport, TaskActions.MapClosed, "打不开大地图")]
+    public void Report_ShouldSayWhy_WhenItCannotGoOn(string kind, string code, string expected)
     {
-        var stop = new AiScriptStop("2", GameActionKinds.Path, ActionStopReasons.Failed, TaskActions.RouteLost, "没有走到终点");
+        var stop = new AiScriptStop("2", kind, ActionStopReasons.Failed, code, "没有走到终点");
 
-        Assert.Contains("认不出角色在哪", Assert.Single(Report(Stopped(stop))).Message);
+        Assert.Contains(expected, Assert.Single(Report(Stopped(stop))).Message);
     }
 
     [Theory]
@@ -117,7 +120,7 @@ public class ScriptStopNoticeTests
         AiScriptStop[] stops =
         [
             ChoiceStop, new("1", GameActionKinds.ClickUi, ActionStopReasons.StepRejected, "needs_user"), new("1", GameActionKinds.ClickUi, ActionStopReasons.StepRejected, "covered"),
-            new("1", GameActionKinds.Path, ActionStopReasons.Failed, TaskActions.RouteLost),
+            new("1", GameActionKinds.Path, ActionStopReasons.Failed, TaskActions.RouteLost), new("1", GameActionKinds.Teleport, ActionStopReasons.Failed, TaskActions.MapClosed),
             .. kinds.SelectMany(kind => reasons.Select(reason => new AiScriptStop("1", kind, reason)))
         ];
 

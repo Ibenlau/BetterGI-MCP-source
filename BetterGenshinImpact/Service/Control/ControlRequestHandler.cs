@@ -15,7 +15,13 @@ namespace BetterGenshinImpact.Service.Control;
 /// <param name="logger">日志</param>
 /// <param name="activity">记录 AI 最近什么时候用过</param>
 /// <param name="isAiElsewhere">用户让 AI 在另一个桌面操作，这一份不接受操控</param>
-internal sealed class ControlRequestHandler(IControlTarget target, ILogger logger, ControlActivity? activity = null, Func<bool>? isAiElsewhere = null)
+/// <param name="status">记下 AI 正在做什么，显示在游戏画面上</param>
+internal sealed class ControlRequestHandler(
+    IControlTarget target,
+    ILogger logger,
+    ControlActivity? activity = null,
+    Func<bool>? isAiElsewhere = null,
+    AiStatus? status = null)
 {
     private static readonly TimeSpan CancelTimeout = TimeSpan.FromSeconds(10);
 
@@ -36,6 +42,8 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
         CancellationToken disconnected,
         CancellationToken cancellationToken)
     {
+        AiWork? work = null;
+        object? done = null;
         try
         {
             if (request.Version != InstanceIpcProtocol.Version)
@@ -56,6 +64,7 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
             }
 
             _activity.Mark(request.Operation);
+            work = status?.Begin(request.Operation);
             switch (request.Operation)
             {
                 case ControlOperations.Status:
@@ -82,6 +91,11 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
 
                 case ControlOperations.ProjectRun:
                     var runRequest = ControlInput.ReadProjectRun(request.Data);
+                    if (work is not null)
+                    {
+                        work.Script = runRequest.AiScript;
+                    }
+
                     var run = await target.RunProjectAsync(runRequest, cancellationToken).ConfigureAwait(false);
                     logger.LogInformation("控制口：运行 {Names}，来自进程 {ProcessId}",
                         runRequest.AiScript ?? runRequest.Script ?? string.Join("、", runRequest.Routes!), clientProcessId);
@@ -133,6 +147,11 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
 
                 case ControlOperations.Act:
                     var action = ControlInput.ReadAction(request.Data);
+                    if (work is not null)
+                    {
+                        work.Action = action;
+                    }
+
                     logger.LogInformation("控制口：动作 {Kind}，来自进程 {ProcessId}",
                         action.Steps is { } steps ? $"{action.Kind}（{string.Join("、", steps.Select(x => x.Kind))}）" : action.Kind, clientProcessId);
                     return Ok(await target.ActAsync(action, clientProcessId, disconnected).ConfigureAwait(false));
@@ -171,8 +190,16 @@ internal sealed class ControlRequestHandler(IControlTarget target, ILogger logge
             logger.LogError(exception, "控制口处理请求失败");
             return Fail("internal_error", "BetterGI 内部错误，详见日志。");
         }
+        finally
+        {
+            status?.End(work, done);
+        }
 
-        ControlReply Ok(object? data = null) => new(InstanceIpcEnvelope.Response(request, data));
+        ControlReply Ok(object? data = null)
+        {
+            done = data;
+            return new ControlReply(InstanceIpcEnvelope.Response(request, data));
+        }
 
         ControlReply Fail(string code, string message) => new(InstanceIpcEnvelope.Failure(request, code, message));
     }

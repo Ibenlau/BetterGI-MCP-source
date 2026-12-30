@@ -133,6 +133,51 @@ public sealed class ControlScriptRunnerTests : IDisposable
         Assert.Equal(["采集/a.json"], ((JObject)saved["accounts"]!["unknown"]!).Properties().Select(x => x.Name));
     }
 
+    /// <summary>停在秘境里开不了大地图，后面的路线也都一样：直接说清原因，不用 AI 去翻日志。别的原因没走完的照旧</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Routes_ShouldTellWhenMapIsClosed(bool isMapClosed)
+    {
+        var runner = CreateRunner();
+        runner.RunProjects(new FakeScriptService(() =>
+        {
+            Record("a.json", false);
+            _records[^1].StartTime = DateTime.Now;
+            GiveUps.Add("a.json", isMapClosed);
+            _records[^1].EndTime = DateTime.Now;
+        }), ControlScriptRunner.RouteKind, [Route("a.json"), Route("b.json")], ["采集/a.json", "采集/b.json"]);
+
+        var run = await Finish(runner);
+
+        Assert.Equal(isMapClosed ? MapGate.Advice : null, run.Problem);
+        Assert.Equal(["failed", "not_run"], run.Results!.Select(x => x.Status));
+    }
+
+    /// <summary>JS 脚本和配置组照官方的样子跑：前一步停在秘境里时，后面的要靠官方退出去，不归 <see cref="MapGate"/> 管</summary>
+    [Theory]
+    [InlineData(ControlScriptRunner.GroupKind, false)]
+    [InlineData("javascript", false)]
+    [InlineData(ControlScriptRunner.RouteKind, true)]
+    [InlineData(ControlScriptRunner.AiScriptKind, true)]
+    public async Task IsRunningOwnRoutes_ShouldLeaveScriptsToOfficial(string kind, bool isOwn)
+    {
+        var runner = CreateRunner();
+        Assert.False(runner.IsRunningOwnRoutes);
+        _ = kind switch
+        {
+            ControlScriptRunner.GroupKind => runner.RunGroup("每日", [Route("a")], _startedAt, _work.Task),
+            ControlScriptRunner.AiScriptKind => runner.RunAiScript("a", [], _ => _work.Task),
+            _ => runner.RunProjects(new FakeScriptService(() => { }, _work.Task), kind, [Route("a")], ["采集/a"])
+        };
+
+        Assert.Equal(isOwn, runner.IsRunningOwnRoutes);
+
+        _work.SetResult();
+        await Finish(runner);
+        Assert.False(runner.IsRunningOwnRoutes);
+    }
+
     /// <summary>在别人的世界里跑的，不能算成自己的世界也采过了</summary>
     [Fact]
     public async Task Routes_ShouldNotBeRememberedWhenSkippingHistory()
@@ -156,12 +201,12 @@ public sealed class ControlScriptRunnerTests : IDisposable
         Assert.Contains("记录文件坏了", Assert.Single((await Finish(runner)).Notes!));
     }
 
-    private sealed class FakeScriptService(Action run) : IScriptService
+    private sealed class FakeScriptService(Action run, Task? work = null) : IScriptService
     {
         public Task RunMulti(IEnumerable<ScriptGroupProject> projectList, string? groupName = null, TaskProgress? taskProgress = null)
         {
             run();
-            return Task.CompletedTask;
+            return work ?? Task.CompletedTask;
         }
     }
 

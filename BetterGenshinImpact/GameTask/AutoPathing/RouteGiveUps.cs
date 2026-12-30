@@ -27,11 +27,12 @@ internal sealed class RouteGiveUps(string path)
 
     /// <summary>记下这条路线刚有一段没走完</summary>
     /// <param name="fileName">路线的文件名</param>
-    internal void Add(string fileName)
+    /// <param name="isMapClosed">是不是因为开不了大地图，见 <see cref="MapGate"/></param>
+    internal void Add(string fileName, bool isMapClosed = false)
     {
         lock (_lock)
         {
-            _unsaved.Add(new GiveUp(fileName, DateTime.Now));
+            _unsaved.Add(new GiveUp(fileName, DateTime.Now, isMapClosed));
             var all = Read();
             all.AddRange(_unsaved);
             try
@@ -50,12 +51,18 @@ internal sealed class RouteGiveUps(string path)
     }
 
     /// <summary>这条执行记录跑的那一次，有没有哪一段没走完</summary>
-    internal bool Contains(ExecutionRecord record)
+    internal bool Contains(ExecutionRecord record) => Find(record) is not null;
+
+    /// <summary>这条执行记录跑的那一次，是不是停在开不了大地图的地方</summary>
+    internal bool IsMapClosed(ExecutionRecord record) => Find(record) is { IsMapClosed: true };
+
+    /// <summary>那一次里最后没走完的一段</summary>
+    private GiveUp? Find(ExecutionRecord record)
     {
         var fileName = Path.GetFileName(record.ProjectName);
         lock (_lock)
         {
-            return Read().Concat(_unsaved).Any(x => x.File == fileName && x.Time >= record.StartTime && x.Time <= record.EndTime);
+            return Read().Concat(_unsaved).LastOrDefault(x => x.File == fileName && x.Time >= record.StartTime && x.Time <= record.EndTime);
         }
     }
 
@@ -71,7 +78,7 @@ internal sealed class RouteGiveUps(string path)
         }
     }
 
-    private sealed record GiveUp(string File, DateTime Time);
+    private sealed record GiveUp(string File, DateTime Time, bool IsMapClosed = false);
 
     /// <summary>单独放一层：用到时才定位文件，单测里不会写到程序目录</summary>
     private static class Shared

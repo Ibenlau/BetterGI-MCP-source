@@ -88,7 +88,7 @@ internal sealed partial class GuideActions(IActionGame game, CameraActions camer
             {
                 lines = await _sight.TrackAsync(navigate, lines, guard).ConfigureAwait(false);
                 distance = ReadDistance(lines) ?? distance;
-                quest = QuestText.Clean(lines) is { } text ? QuestText.GetTitle(text) : null;
+                quest = ReadTrackedQuest(lines);
             }
 
             // 剩下的时间不够再走一轮就不开始，不然会走到一半被打断，停在路中间。第一轮总要走
@@ -268,9 +268,19 @@ internal sealed partial class GuideActions(IActionGame game, CameraActions camer
     internal static void ReportQuest(IReadOnlyList<string> lines, (int Meters, string? Height)? last, Dictionary<string, object?> details)
     {
         var distance = ReadDistance(lines) ?? last;
-        details["quest"] = QuestText.Clean(lines) is { } text ? QuestText.GetTitle(text) : null;
+        details["quest"] = ReadTrackedQuest(lines);
         details["distanceM"] = distance?.Meters;
         details["height"] = distance?.Height;
+    }
+
+    /// <summary>
+    /// 在追踪的任务现在要做什么：距离上面那一句。走到别的任务附近时，那个任务会排在下面，它没有距离，不能拿来配这个距离。
+    /// 没读到距离时取最后一句，没有可用的文字时为 null
+    /// </summary>
+    internal static string? ReadTrackedQuest(IReadOnlyList<string> lines)
+    {
+        var text = QuestText.Clean(lines.TakeWhile(x => ReadDistance([x]) is null)) ?? QuestText.Clean(lines);
+        return text is null ? null : QuestText.GetTitle(text);
     }
 
     /// <summary>任务名下面那行距离，例如“高处 30m”“低处 43m”“28m”。没有时为 null</summary>
